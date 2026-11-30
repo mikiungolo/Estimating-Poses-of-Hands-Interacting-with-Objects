@@ -228,7 +228,11 @@ On Colab: `uv pip install --system -r pyproject.toml` (cell 1.2).
 > "An active object is strictly defined as an object in direct contact with the hand in a given frame. Frames without active contact must be identified and handled accordingly."
 
 Implement in `src/data/dataset.py` -> `_is_active_object()`.
-`meta.yml` gives the grasped object of each sequence (`ycb_ids[ycb_grasp_ind]`); contact in each frame still has to be computed.
+Computed per frame by `scripts/compute_active_object.py`: distance between the MANO hand mesh (778 vertices,
+`src/utils/mano.py`, DexYCB settings verified at ~1 mm) and EVERY YCB object on the table; the active object is
+the closest one if closer than `active_object.threshold_mm` (5 mm), otherwise the frame has no active object.
+Output: `<Drive>/HOI_Project/outputs/active_object.npz`, read with `src.utils.contact.active_lookup()`.
+`meta.yml` also gives the grasped object of each sequence (`ycb_ids[ycb_grasp_ind]`), used only as a cross-check.
 
 ### Target Metrics (Table 2 Baseline)
 | Metric | Baseline | Target |
