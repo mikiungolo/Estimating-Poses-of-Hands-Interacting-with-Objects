@@ -50,7 +50,9 @@ def select_active_object(
     Active object of a frame from the hand distance to each object on the table.
     Returns (ycb id of the active object or NO_OBJECT, distance of the closest object).
     """
-    i = int(np.argmin(distances_mm))
+    if len(distances_mm) == 0 or not np.isfinite(distances_mm).any():
+        return NO_OBJECT, float("nan")
+    i = int(np.nanargmin(distances_mm))
     closest = float(distances_mm[i])
     return (int(ycb_ids[i]) if closest < threshold_mm else NO_OBJECT), closest
 

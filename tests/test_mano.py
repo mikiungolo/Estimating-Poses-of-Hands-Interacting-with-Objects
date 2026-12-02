@@ -50,8 +50,10 @@ JOINT_3D = np.array([
 
 def _mano_path(side="right"):
     for d in MANO_DIRS:
-        if d and (Path(d) / f"MANO_{side.upper()}.pkl").exists():
-            return mano_file(d, side)
+        if d:
+            p = mano_file(d, side)
+            if p.exists():
+                return p
     pytest.skip("MANO model not found (set MANO_DIR or upload it to Drive)")
 
 

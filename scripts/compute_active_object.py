@@ -110,8 +110,12 @@ def main() -> None:
                 active, closest = NO_OBJECT, np.nan
             else:
                 verts, _ = mano_from_sample(mano[side], sample)
-                d = np.array([surface(int(oid)).distance(verts, pose)
-                              for oid, pose in zip(ycb_ids, sample["obj_poses"], strict=True)])
+                d = np.array([
+                    surface(int(oid)).distance(verts, pose)
+                    if np.isfinite(pose).all() and np.any(pose != 0.0)
+                    else np.inf
+                    for oid, pose in zip(ycb_ids, sample["obj_poses"], strict=True)
+                ])
                 dist[: len(d)] = d
                 active, closest = select_active_object(d, ycb_ids, threshold)
 
