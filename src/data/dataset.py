@@ -27,6 +27,9 @@ import torch
 from omegaconf import DictConfig
 from torch.utils.data import Dataset
 
+from src.data.dexycb_io import build_index, FrameKey, load_intrinsics
+from src.data.splits import get_sequence_splits
+
 
 class DexYCBDataset(Dataset):
     """
@@ -63,16 +66,50 @@ class DexYCBDataset(Dataset):
         print(f"DexYCBDataset({split}): {len(self)} samples")
 
     def _load_annotations(self) -> None:
-        """Load annotations (pkl/json/npy from raw dataset)."""
-        raise NotImplementedError("Implement DexYCB annotation loading")
+        """
+        Builds the complete index of all frames for the configured subject.
+        Calls build_index from dexycb_io.py which enumerates every (sequence, camera, frame)
+        tuple by reading num_frames from meta.yml of each sequence.
+        Saves the result in self.all_frame_keys as a list of FrameKey.
+        """
+        subject = self.config.dexycb.subject
+        self.all_frame_keys = build_index(self.data_root, subject)
+        print(f"Loaded {len(self.all_frame_keys)} frame keys (all cameras, all sequences)")
 
     def _load_split_indices(self) -> None:
-        """Load split indices (or create if first time)."""
-        raise NotImplementedError("Implement load/create split indices")
+        """
+        Loads or creates the per-sequence split (80/10/10, seed=42).
+        Obtains train/val/test sequence names, then builds self.indices
+        as the list of FrameKey indices corresponding to the sequences
+        of the current split.
+        """
+        # Get unique sequence names from all_frame_keys
+        sequences = sorted(set(key.sequence for key in self.all_frame_keys))
+        
+        # Get sequence splits
+        train_seqs, val_seqs, test_seqs = get_sequence_splits(sequences, self.config, self.splits_dir)
+        
+        # Select sequences for this split
+        split_map = {"train": train_seqs, "val": val_seqs, "test": test_seqs}
+        split_seqs = set(split_map[self.split])
+        
+        # Build indices for frames belonging to these sequences
+        self.indices = np.array([
+            i for i, key in enumerate(self.all_frame_keys)
+            if key.sequence in split_seqs
+        ], dtype=np.int64)
+        
+        print(f"Split '{self.split}': {len(self.indices)} frames from {len(split_seqs)} sequences")
 
     def _get_camera_intrinsics(self) -> np.ndarray:
-        """Return camera intrinsics matrix (3x3)."""
-        raise NotImplementedError("Implement camera intrinsics loading")
+        """
+        Returns the camera intrinsics matrix K (3x3, float32) for the reference camera
+        in the monocular setting. Uses the serial of the first camera (serials[0]) of
+        the first sequence in the complete index.
+        """
+        first_key = self.all_frame_keys[0]
+        K = load_intrinsics(self.data_root, first_key.serial)
+        return K.astype(np.float32)
 
     def _is_active_object(self, idx: int) -> bool:
         """
