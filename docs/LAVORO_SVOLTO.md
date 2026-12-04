@@ -147,7 +147,7 @@ Proiettando `joints_3d` con `K` si ottiene `joints_2d` con un errore **sotto mez
 | Traslazione | `mano_trans`, in **metri**, sommata alla fine | – |
 | Giunti | 16 di MANO + 5 punte delle dita (vertici 745, 317, 444, 556, 673), **riordinati** nell'ordine DexYCB | giunti scambiati tra le dita |
 
-**Verifica:** su un frame reale i 21 giunti ricostruiti coincidono con `joints_3d` con un errore medio di **0,7 mm**, dovuto solo all'arrotondamento. Nel notebook (2B.2) lo stesso controllo si fa su 300 immagini a caso.
+**Verifica:** su un frame reale, con i numeri copiati arrotondati a 3 decimali, i 21 giunti ricostruiti coincidono con `joints_3d` con un errore medio di **0,7 mm**, dovuto solo all'arrotondamento. Nel notebook (2B.2) lo stesso controllo si fa su 300 immagini a caso: sui dati veri l'errore è **0,11 mm** (blocco 5).
 
 ### Step 2–3 – Figure
 - **2B.3 (Figura 2 della traccia):** RGB con i giunti 2D, mappa di profondità, giunti 3D, e per ogni oggetto posizione e rotazione (frecce degli assi x, y, z). Salvata in `outputs/data_inspection.png`.
@@ -213,13 +213,13 @@ Eseguendo la sezione 2B sui dati veri, Frattox ha scoperto che in alcuni frame D
 Mini-dataset con pose azzerate di proposito (un oggetto in 10 frame, tutti gli oggetti in 3 frame): l'oggetto senza posa viene ignorato; i frame senza alcuna posa risultano non misurati e senza active object; tutte le celle 2B girano; 16 test su 16 passati.
 
 ### Da scrivere nel report
-Quanti frame hanno almeno un oggetto senza posa, e che li gestiamo escludendo quell'oggetto dalla ricerca dell'active object. `frames_measured` e `frames_with_hand` della cella 2B.6 danno i numeri.
+Che gli oggetti senza posa (tutti zeri) vengono esclusi dalla ricerca dell'active object. Sui dati veri del soggetto 1, nei frame con la mano annotata non ce ne sono (`frames_measured` = `frames_with_hand` = 6.928, blocco 5): la protezione resta per i frame senza mano e per eventuali altri soggetti.
 
 ---
 
 ## 5. Parte 1 · Coppia 2: risultati sui dati veri
 
-Esecuzione completa della sezione 2B su Colab (04/12/2026, commit `5ea032c`), soggetto 1 di DexYCB. Le figure sono in `<Drive>/HOI_Project/outputs/`: `data_inspection.png`, `active_object_stats.png`, `active_object_examples.png`; la tabella è `active_object.npz`.
+Esecuzione completa della sezione 2B su Colab (04/12/2026, commit `5ea032c`; figura della profondità rigenerata con il commit `006ed27`), soggetto 1 di DexYCB. Le figure sono in `<Drive>/HOI_Project/outputs/`: `data_inspection.png`, `active_object_stats.png`, `active_object_examples.png`; la tabella è `active_object.npz`.
 
 ### I numeri
 | Cosa | Valore |
