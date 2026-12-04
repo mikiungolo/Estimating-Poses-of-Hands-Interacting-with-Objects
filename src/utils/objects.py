@@ -70,6 +70,15 @@ def ycb_surface_points(
     return _surface_points_cached(str(ycb_mesh_path(data_root, ycb_name)), n_points, seed).copy()
 
 
+def is_valid_pose(pose_3x4: np.ndarray) -> bool:
+    """
+    False for object poses that DexYCB does not provide in a frame (stored as all
+    zeros): a valid [R | t] has finite values and det(R) = 1.
+    """
+    pose_3x4 = np.asarray(pose_3x4, dtype=np.float64)
+    return bool(np.isfinite(pose_3x4).all() and abs(np.linalg.det(pose_3x4[:, :3]) - 1.0) < 1e-2)
+
+
 def transform_points_np(points: np.ndarray, pose_3x4: np.ndarray) -> np.ndarray:
     """(N, 3) points -> R @ p + t with pose [R | t] (3, 4)."""
     pose_3x4 = np.asarray(pose_3x4, dtype=np.float64)

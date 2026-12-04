@@ -11,6 +11,15 @@ Per ogni blocco trovi:
 - **Scelte da motivare nel report**;
 - **Cosa resta aperto**.
 
+## Come aprire il notebook su Colab
+
+- **Ramo `main`:** pulsante **Open In Colab** in cima al README della repo.
+- **Un altro ramo:** stesso link, cambiando solo il nome del ramo:
+  `https://colab.research.google.com/github/mikiungolo/Estimating-Poses-of-Hands-Interacting-with-Objects/blob/NOME-DEL-RAMO/main.ipynb`
+  (cioè l'indirizzo del file su GitHub con `colab.research.google.com/github/` al posto di `github.com/`).
+- **In alternativa, da Colab:** File → Apri notebook → scheda GitHub → `mikiungolo/Estimating-Poses-of-Hands-Interacting-with-Objects` → scegli il ramo → `main.ipynb`.
+- In ogni caso, nella cella **1.1** metti lo stesso nome del ramo in `BRANCH`.
+
 ## Indice
 
 | # | Blocco | Data | Ramo |
@@ -18,6 +27,7 @@ Per ogni blocco trovi:
 | 1 | [Setup del progetto (Fase 0)](#1-setup-del-progetto-fase-0) | 28/11/2026 | `main` |
 | 2 | [Funzione condivisa di lettura del dataset](#2-funzione-condivisa-di-lettura-del-dataset) | 29/11/2026 | `main` |
 | 3 | [Parte 1 · Coppia 2: rappresentazione di mano e oggetti, active object](#3-parte-1--coppia-2-rappresentazione-di-mano-e-oggetti-active-object) | 30/11/2026 | `task1---coppia2` |
+| 4 | [Revisione del ramo task1-fra: oggetti senza posa](#4-revisione-del-ramo-task1-fra-oggetti-senza-posa) | 04/12/2026 | `task1-fra` |
 
 ---
 
@@ -176,6 +186,33 @@ Il Dataset lo legge con `src.utils.contact.active_lookup()`.
 
 ### Cosa NON fa questa parte
 Classe Dataset, ritaglio sulla mano, split 80/10/10, augmentation: sono della **Coppia 1**.
+
+---
+
+## 4. Revisione del ramo task1-fra: oggetti senza posa
+
+**Riferimento alla traccia:** stessa del blocco 3 (*"an active object is strictly defined as an object in direct contact with the hand in a given frame"*).
+
+### Cosa è emerso sui dati veri
+Eseguendo la sezione 2B sui dati veri, Frattox ha scoperto che in alcuni frame DexYCB **non ha la posa di un oggetto** e la scrive come una matrice di **tutti zeri**. Il codice del blocco 3 la trattava come una posa vera: con una rotazione fatta di soli zeri tutta la mano "collassa" in un punto, la distanza calcolata non ha senso, e poteva far scegliere l'active object sbagliato.
+
+### Modifiche (ramo `task1-fra`)
+| Chi | File | Modifica |
+|---|---|---|
+| Frattox | `scripts/compute_active_object.py` | Gli oggetti senza posa vengono esclusi dal calcolo della distanza |
+| Frattox | `src/utils/contact.py` | `select_active_object` gestisce il caso in cui nessun oggetto ha una distanza valida: niente active object |
+| Frattox | `tests/test_mano.py` | Il test trova MANO anche quando c'è solo il file "clean" |
+| Revisione | `src/utils/objects.py` | Nuova funzione `is_valid_pose()`: una posa è valida se è finita e la rotazione ha determinante 1. Un controllo unico, usato ovunque |
+| Revisione | `scripts/compute_active_object.py` | Per un oggetto senza posa la distanza è `nan` ("non misurabile") invece di `inf` ("infinitamente lontano") |
+| Revisione | `src/utils/contact.py` | Le statistiche distinguono i frame con la mano (`frames_with_hand`) da quelli davvero misurati, con mano e almeno un oggetto con posa (`frames_measured`) |
+| Revisione | `main.ipynb` | Le celle 2B.3 e 2B.4 non disegnano gli oggetti senza posa, che altrimenti comparirebbero come "fantasmi"; 2B.6 usa solo i frame misurati; `BRANCH` torna `"main"` |
+| Revisione | `tests/test_contact.py` | Test per pose mancanti e per `is_valid_pose`; rimosso un import inutilizzato in `tests/test_mano.py` |
+
+### Verifica
+Mini-dataset con pose azzerate di proposito (un oggetto in 10 frame, tutti gli oggetti in 3 frame): l'oggetto senza posa viene ignorato; i frame senza alcuna posa risultano non misurati e senza active object; tutte le celle 2B girano; 16 test su 16 passati.
+
+### Da scrivere nel report
+Quanti frame hanno almeno un oggetto senza posa, e che li gestiamo escludendo quell'oggetto dalla ricerca dell'active object. `frames_measured` e `frames_with_hand` della cella 2B.6 danno i numeri.
 
 ---
 

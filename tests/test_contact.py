@@ -11,7 +11,7 @@ from src.utils.contact import (
     contact_statistics,
     select_active_object,
 )
-from src.utils.objects import transform_points_np
+from src.utils.objects import is_valid_pose, transform_points_np
 
 
 def sphere_surface(radius=50.0, n=20000, seed=0):
@@ -41,6 +41,20 @@ def test_select_active_object():
     assert select_active_object(np.array([30.0, 9.0, 80.0]), ids, 5.0) == (NO_OBJECT, 9.0)
 
 
+def test_select_active_object_skips_objects_without_pose():
+    """nan = object without a pose in the frame: ignored; all nan -> no active object."""
+    ids = np.array([1, 5, 6])
+    assert select_active_object(np.array([np.nan, 3.0, 80.0]), ids, 5.0) == (5, 3.0)
+    active, closest = select_active_object(np.array([np.nan, np.nan, np.nan]), ids, 5.0)
+    assert active == NO_OBJECT and np.isnan(closest)
+
+
+def test_is_valid_pose():
+    assert is_valid_pose(np.hstack([np.eye(3), [[10.0], [0.0], [900.0]]]))
+    assert not is_valid_pose(np.zeros((3, 4)))                      # DexYCB: pose not available
+    assert not is_valid_pose(np.full((3, 4), np.nan))
+
+
 def test_transform_points():
     R = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1.0]])
     pose = np.hstack([R, [[10.0], [0.0], [0.0]]])
@@ -58,5 +72,6 @@ def test_table_helpers():
     }
     assert active_lookup(table) == {("s1", 0): 5, ("s1", 1): NO_OBJECT, ("s1", 2): NO_OBJECT}
     stats = contact_statistics(table, thresholds=(5.0,))
-    assert stats["frames_with_hand"] == 2 and stats["frames_with_active_object"] == 1
+    assert stats["frames_with_hand"] == 2 and stats["frames_measured"] == 2
+    assert stats["frames_with_active_object"] == 1
     assert stats["active_is_grasped_object"] == 1.0 and stats["share_active_5mm"] == 0.5

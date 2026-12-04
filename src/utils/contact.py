@@ -11,7 +11,9 @@ Implementation:
   the object surface (Euclidean point-to-surface distance, approximated with ~1 mm
   dense samples of the YCB mesh);
 - the active object is the object closest to the hand, if that distance is below
-  `threshold_mm`; otherwise the frame has no active object.
+  `threshold_mm`; otherwise the frame has no active object;
+- objects whose pose is missing in a frame (all zeros in DexYCB) are skipped
+  (distance = nan).
 
 The table for all frames is computed once by scripts/compute_active_object.py
 (active_object.npz) and read by the Dataset with active_lookup().
@@ -47,8 +49,10 @@ def select_active_object(
     distances_mm: np.ndarray, ycb_ids: np.ndarray, threshold_mm: float
 ) -> tuple[int, float]:
     """
-    Active object of a frame from the hand distance to each object on the table.
-    Returns (ycb id of the active object or NO_OBJECT, distance of the closest object).
+    Active object of a frame from the hand distance to each object on the table
+    (nan = object without a pose in this frame, ignored).
+    Returns (ycb id of the active object or NO_OBJECT, distance of the closest object,
+    nan if no object has a valid pose).
     """
     if len(distances_mm) == 0 or not np.isfinite(distances_mm).any():
         return NO_OBJECT, float("nan")
@@ -73,12 +77,13 @@ def active_lookup(table: dict[str, np.ndarray]) -> dict[tuple[str, int], int]:
 
 def contact_statistics(table: dict[str, np.ndarray], thresholds=(2.0, 5.0, 10.0)) -> dict:
     """Numbers for the report: frames with a hand, share with an active object per threshold."""
-    valid = table["hand_valid"]
+    valid = table["hand_valid"] & np.isfinite(table["min_dist_mm"])  # hand and >= 1 object pose
     dist = table["min_dist_mm"][valid]
     active = table["active_ycb_id"][valid] != NO_OBJECT
     stats = {
         "frames": int(len(valid)),
-        "frames_with_hand": int(valid.sum()),
+        "frames_with_hand": int(table["hand_valid"].sum()),
+        "frames_measured": int(valid.sum()),
         "frames_with_active_object": int(active.sum()),
         "active_is_grasped_object": float(
             (table["active_ycb_id"][valid][active] == table["grasped_id"][valid][active]).mean()
