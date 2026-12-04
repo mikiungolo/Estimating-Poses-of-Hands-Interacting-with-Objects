@@ -28,6 +28,7 @@ Per ogni blocco trovi:
 | 2 | [Funzione condivisa di lettura del dataset](#2-funzione-condivisa-di-lettura-del-dataset) | 29/11/2026 | `main` |
 | 3 | [Parte 1 · Coppia 2: rappresentazione di mano e oggetti, active object](#3-parte-1--coppia-2-rappresentazione-di-mano-e-oggetti-active-object) | 30/11/2026 | `task1---coppia2` |
 | 4 | [Revisione del ramo task1-fra: oggetti senza posa](#4-revisione-del-ramo-task1-fra-oggetti-senza-posa) | 04/12/2026 | `task1-fra` |
+| 5 | [Parte 1 · Coppia 2: risultati sui dati veri](#5-parte-1--coppia-2-risultati-sui-dati-veri) | 04/12/2026 | `task1-fra` |
 
 ---
 
@@ -213,6 +214,45 @@ Mini-dataset con pose azzerate di proposito (un oggetto in 10 frame, tutti gli o
 
 ### Da scrivere nel report
 Quanti frame hanno almeno un oggetto senza posa, e che li gestiamo escludendo quell'oggetto dalla ricerca dell'active object. `frames_measured` e `frames_with_hand` della cella 2B.6 danno i numeri.
+
+---
+
+## 5. Parte 1 · Coppia 2: risultati sui dati veri
+
+Esecuzione completa della sezione 2B su Colab (04/12/2026, commit `5ea032c`), soggetto 1 di DexYCB. Le figure sono in `<Drive>/HOI_Project/outputs/`: `data_inspection.png`, `active_object_stats.png`, `active_object_examples.png`; la tabella è `active_object.npz`.
+
+### I numeri
+| Cosa | Valore |
+|---|---|
+| Sequenze | 100: **50 con la mano destra, 50 con la sinistra** |
+| Frame (sequenza × frame) | 7.270, di cui **6.928 (95%) con la mano annotata**; i 342 senza mano sono soprattutto i primi frame delle sequenze |
+| Errore MANO (giunti ricostruiti vs `joint_3d`, 300 immagini) | **media 0,11 mm, massimo 0,24 mm** |
+| Frame con active object (soglia 5 mm) | **4.792 su 6.928 (69%)** |
+| Active object = oggetto afferrato secondo DexYCB | **100%** dei frame con active object |
+| Sequenze con almeno un contatto | 100 su 100 |
+| Primo contatto | in media al **32%** della sequenza (tra il 19% e il 54%) |
+| Frame che perdono il contatto dopo la presa | 15 su più di 4.700 |
+| Oggetti senza posa nei frame misurati | 0 (la protezione del blocco 4 qui non entra in gioco) |
+| Quota di frame con active object per oggetto | dal 62% (pennarello) al 75% (trapano) |
+
+### Scelta della soglia
+| Soglia | 2 mm | 5 mm | 10 mm | 20 mm |
+|---|---|---|---|---|
+| Frame con active object | 66,2% | **69,2%** | 71,4% | 74,8% |
+
+Le distanze si dividono in due gruppi netti: 4.509 frame **sotto 1 mm** (mano sull'oggetto) e 1.749 **oltre 20 mm** (mano lontana), con pochi frame in mezzo (circa 670 tra 1 e 20 mm). Per questo il risultato cambia poco con la soglia: 5 mm, il valore usato nella traccia per il contatto, è una scelta solida.
+
+### Cosa mostrano le figure
+- **Figura di ispezione (2B.3):** giunti 2D sulla mano, mappa di profondità, giunti 3D e assi di ogni oggetto. La scala dei colori della profondità è limitata tra il 1° e il 99° percentile, perché pochi pixel non validi arrivano a circa 60.000 mm e rendevano la mappa illeggibile.
+- **Mesh (2B.4):** la mesh MANO e le mesh YCB combaciano con mano e oggetti veri.
+- **Distanza nel tempo (2B.6):** in ogni sequenza la distanza scende (avvicinamento), va sotto 5 mm (presa) e ci resta (sollevamento).
+- **Esempi (2B.7):** banana tenuta in mano a 0,3 mm. Nell'altro esempio la mano *sembra* sulla caraffa nell'immagine, ma in 3D è a 72 mm: la sequenza è a metà avvicinamento (135 → 108 → 87 → 72 → 62 mm…) e il contatto arriva 9 frame dopo. Sovrapporsi in 2D non vuol dire toccarsi in 3D: è l'ambiguità di profondità di cui parla la traccia.
+
+### Frase pronta per il report
+*"We reconstruct the MANO hand mesh with a mean joint error of 0.11 mm with respect to the DexYCB annotations, for both right- and left-hand sequences. We define the active object as the YCB object whose surface is within 5 mm of the hand mesh: 69% of the 6,928 frames with an annotated hand have an active object, which always coincides with the grasped object annotated in DexYCB. The hand-object distance is bimodal (below 1 mm vs. above 20 mm), so the result is robust to the threshold (66-75% for 2-20 mm)."*
+
+### Cosa resta per la Parte 1
+Classe Dataset, ritaglio sulla mano, split 80/10/10, augmentation e decisione su come trattare i frame senza active object: Coppia 1 (ramo `task1.1`). Poi si uniscono i due rami in `main`.
 
 ---
 
