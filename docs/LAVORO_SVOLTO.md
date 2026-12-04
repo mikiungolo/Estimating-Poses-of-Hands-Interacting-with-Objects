@@ -90,7 +90,7 @@ In totale circa 58.000 immagini, contando le 8 camere.
 | Chiave | Forma | Unità e significato |
 |---|---|---|
 | `rgb` | (480, 640, 3) | immagine |
-| `depth` | (480, 640) | profondità (in mm, da confermare sui dati veri) |
+| `depth` | (480, 640) | profondità in **mm** (verificato sui dati veri, vedi blocco 5); 0 = non misurata |
 | `joints_2d` | (21, 2) | giunti della mano in pixel |
 | `joints_3d` | (21, 3) | giunti in 3D, **millimetri**, sistema della camera |
 | `mano_pose` | (48,) | 3 rotazione globale + 45 coefficienti PCA delle dita |
@@ -183,7 +183,7 @@ Il Dataset lo legge con `src.utils.contact.active_lookup()`.
 
 ### Cosa resta aperto
 - **Come gestire i frame senza active object**, da decidere nel Dataset (Coppia 1): scartarli dal training dell'oggetto o tenerli con un'etichetta. Va scritto nel report.
-- Da confermare sui dati veri: l'unità della profondità, come DexYCB segna una mano non annotata (penso con `-1`), i nomi dei file delle mesh in `models/`, e se ci sono sequenze con la mano sinistra (2B.2 lo stampa).
+- ~~Da confermare sui dati veri~~ Confermati nel blocco 5: profondità in mm, mani non annotate riconosciute, mesh caricate correttamente, 50 sequenze con la mano sinistra.
 
 ### Cosa NON fa questa parte
 Classe Dataset, ritaglio sulla mano, split 80/10/10, augmentation: sono della **Coppia 1**.
@@ -243,7 +243,9 @@ Esecuzione completa della sezione 2B su Colab (04/12/2026, commit `5ea032c`), so
 Le distanze si dividono in due gruppi netti: 4.509 frame **sotto 1 mm** (mano sull'oggetto) e 1.749 **oltre 20 mm** (mano lontana), con pochi frame in mezzo (circa 670 tra 1 e 20 mm). Per questo il risultato cambia poco con la soglia: 5 mm, il valore usato nella traccia per il contatto, è una scelta solida.
 
 ### Cosa mostrano le figure
-- **Figura di ispezione (2B.3):** giunti 2D sulla mano, mappa di profondità, giunti 3D e assi di ogni oggetto. La scala dei colori della profondità è limitata tra il 1° e il 99° percentile, perché pochi pixel non validi arrivano a circa 60.000 mm e rendevano la mappa illeggibile.
+- **Figura di ispezione (2B.3):** giunti 2D sulla mano, mappa di profondità, giunti 3D e assi di ogni oggetto.
+  - **Profondità in millimetri** (confermato): i giunti della mano sono a circa 850 mm dalla camera (`joints_3d`) e nella mappa la mano risulta intorno ai 1.000 mm.
+  - **Scala dei colori:** con la scala automatica alcuni pixel non validi (fino a circa 60.000 mm) rendevano tutta la mappa viola. Lo sfondo del laboratorio arriva a 8–14 m, quindi anche togliendo quei pixel mano e oggetti restavano schiacciati in un solo colore. La scala è quindi fissata sulla **zona dell'interazione, fino a 2 m**: mano, oggetti e tavolo hanno colori distinti, lo sfondo lontano diventa un colore unico.
 - **Mesh (2B.4):** la mesh MANO e le mesh YCB combaciano con mano e oggetti veri.
 - **Distanza nel tempo (2B.6):** in ogni sequenza la distanza scende (avvicinamento), va sotto 5 mm (presa) e ci resta (sollevamento).
 - **Esempi (2B.7):** banana tenuta in mano a 0,3 mm. Nell'altro esempio la mano *sembra* sulla caraffa nell'immagine, ma in 3D è a 72 mm: la sequenza è a metà avvicinamento (135 → 108 → 87 → 72 → 62 mm…) e il contatto arriva 9 frame dopo. Sovrapporsi in 2D non vuol dire toccarsi in 3D: è l'ambiguità di profondità di cui parla la traccia.
