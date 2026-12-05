@@ -27,8 +27,9 @@ import torch
 from omegaconf import DictConfig
 from torch.utils.data import Dataset
 
-from src.data.dexycb_io import build_index, FrameKey, load_intrinsics
+from src.data.dexycb_io import build_index, FrameKey, load_intrinsics, load_meta
 from src.data.splits import get_sequence_splits
+from src.utils.geometry import load_obj_mesh, compute_min_vertex_distance, transform_points
 
 
 class DexYCBDataset(Dataset):
@@ -62,6 +63,8 @@ class DexYCBDataset(Dataset):
         self._load_split_indices()
 
         self.camera_intrinsics = self._get_camera_intrinsics()
+
+        self.obj_class_mapping = self._build_obj_class_mapping()
 
         print(f"DexYCBDataset({split}): {len(self)} samples")
 
@@ -111,14 +114,88 @@ class DexYCBDataset(Dataset):
         K = load_intrinsics(self.data_root, first_key.serial)
         return K.astype(np.float32)
 
+    def _build_obj_class_mapping(self) -> dict[int, int]:
+        """Mappa DexYCB ID (1-21) -> class index (0-19) basandosi su grasped_id reali nel dataset."""
+        all_grasped_ids: set[int] = set()
+        for key in self.all_frame_keys:
+            meta = load_meta(self.data_root, self.config.dexycb.subject, key.sequence)
+            ycb_ids = meta["ycb_ids"]
+            grasp_ind = meta["ycb_grasp_ind"]
+            grasped_id = int(ycb_ids[grasp_ind])
+            all_grasped_ids.add(grasped_id)
+
+        sorted_ids = sorted(all_grasped_ids)
+        assert len(sorted_ids) <= 20, f"Troppi classi uniche: {len(sorted_ids)} > 20"
+        return {dexycb_id: idx for idx, dexycb_id in enumerate(sorted_ids)}
+
     def _is_active_object(self, idx: int) -> bool:
+        """Determina se l'oggetto afferrato è in contatto fisico con la mano (< 3mm).
+
+        La distanza minima tra i vertici della mesh della mano (generata via MANO layer)
+        e i vertici della mesh dell'oggetto (posizionati con la posa ground truth)
+        viene confrontata con una soglia di 3 millimetri.
         """
-        Check if object in frame is active (in contact with hand).
-        
-        Logic: distance hand vertices - object mesh < threshold (e.g., 5mm)
-        Or use contact flag if present in annotations.
-        """
-        raise NotImplementedError("Implement active object logic")
+        import smplx
+        import torch
+
+        global_idx = self.indices[idx]
+        frame_key = self.all_frame_keys[global_idx]
+
+        frame_data = load_frame(
+            self.data_root,
+            self.config.dexycb.subject,
+            frame_key,
+            load_rgb=False,
+            load_depth=False,
+        )
+
+        mano_side = frame_data["mano_side"]
+        mano_betas = frame_data["mano_betas"]
+        mano_pose = frame_data["mano_pose"]
+        mano_trans = frame_data["mano_trans"]
+        obj_poses = frame_data["obj_poses"]
+        grasp_ind = frame_data["grasp_ind"]
+        grasped_name = frame_data["grasped_name"]
+        hand_valid = frame_data["hand_valid"]
+
+        if not hand_valid:
+            return False
+
+        # 1. Genera mesh della mano via MANO layer
+        mano_layer = smplx.create(
+            model_path=str(self.config.mano_dir),
+            model_type="mano",
+            is_rght=True if mano_side == "right" else False,
+            num_pca_comps=45,
+            flat_hand_mean=False,
+        ).to(torch.device("cpu"))
+
+        mano_output = mano_layer(
+            global_orient=torch.from_numpy(mano_pose[:3]).unsqueeze(0).float(),
+            hand_pose=torch.from_numpy(mano_pose[3:48]).unsqueeze(0).float(),
+            betas=torch.from_numpy(mano_betas).unsqueeze(0).float(),
+            transl=torch.from_numpy(mano_trans).unsqueeze(0).float(),
+        )
+        hand_verts = mano_output.vertices.squeeze(0).detach().cpu().numpy()  # (778, 3) in metri
+        hand_verts_mm = hand_verts * 1000.0  # converti in millimetri
+
+        # 2. Carica mesh oggetto afferrato
+        obj_mesh_path = Path(self.data_root) / "models" / grasped_name / "textured_simple.obj"
+        obj_verts, _ = load_obj_mesh(obj_mesh_path)
+
+        # 3. Trasforma mesh oggetto con posa ground truth
+        obj_rot = obj_poses[grasp_ind, :3, :3]      # (3, 3)
+        obj_trans = obj_poses[grasp_ind, :3, 3]     # (3,) in millimetri
+        obj_verts_transformed = transform_points(
+            torch.from_numpy(obj_verts).float(),
+            torch.from_numpy(obj_rot).float(),
+            torch.from_numpy(obj_trans).float(),
+        ).numpy()  # (V_obj, 3) in millimetri
+
+        # 4. Distanza minima vertex-to-vertex
+        min_dist = compute_min_vertex_distance(hand_verts_mm, obj_verts_transformed)
+
+        return min_dist < 3.0
 
     def __len__(self) -> int:
         return len(self.indices)
@@ -140,11 +217,106 @@ class DexYCBDataset(Dataset):
             'sample_idx': int,
         }
         """
-        raise NotImplementedError("Implement __getitem__")
+        global_idx = self.indices[idx]
+        frame_key = self.all_frame_keys[global_idx]
+
+        frame_data = load_frame(
+            self.data_root,
+            self.config.dexycb.subject,
+            frame_key,
+            load_rgb=True,
+            load_depth=True,
+        )
+
+        rgb = frame_data["rgb"]
+        depth = frame_data["depth"]
+        joints_2d = frame_data["joints_2d"]
+        joints_3d = frame_data["joints_3d"]
+        mano_pose = frame_data["mano_pose"]
+        mano_trans = frame_data["mano_trans"]
+        K = frame_data["K"]
+        obj_poses = frame_data["obj_poses"]
+        grasp_ind = frame_data["grasp_ind"]
+        grasped_id = frame_data["grasped_id"]
+
+        if self.transform is not None:
+            rgb_transformed = self.transform(rgb)
+        else:
+            from torchvision.transforms import Normalize, ToTensor
+
+            rgb_transformed = Normalize()(ToTensor()(rgb))
+
+        depth_tensor = torch.from_numpy(depth).unsqueeze(0).float()
+
+        mano_params = torch.from_numpy(mano_pose).float()
+        joints_2d_tensor = torch.from_numpy(joints_2d).float()
+        joints_3d_tensor = torch.from_numpy(joints_3d).float()
+
+        obj_rot = torch.from_numpy(obj_poses[grasp_ind, :3, :3]).float()
+        obj_trans = torch.from_numpy(obj_poses[grasp_ind, :3, 3]).float()
+
+        obj_class = torch.tensor(
+            self.obj_class_mapping[grasped_id], dtype=torch.long
+        )
+
+        is_active = torch.tensor(
+            self._is_active_object(global_idx), dtype=torch.bool
+        )
+
+        camera_intrinsics = torch.from_numpy(self.camera_intrinsics).float()
+
+        return {
+            "rgb": rgb_transformed,
+            "depth": depth_tensor,
+            "mano_params": mano_params,
+            "joints_2d": joints_2d_tensor,
+            "joints_3d": joints_3d_tensor,
+            "obj_rot": obj_rot,
+            "obj_trans": obj_trans,
+            "obj_class": obj_class,
+            "camera_intrinsics": camera_intrinsics,
+            "is_active": is_active,
+            "sample_idx": int(global_idx),
+        }
 
     def get_sample_info(self, idx: int) -> dict[str, Any]:
         """Metadata for debugging/visualization (no transform)."""
-        raise NotImplementedError("Implement get_sample_info")
+        global_idx = self.indices[idx]
+        frame_key = self.all_frame_keys[global_idx]
+
+        frame_data = load_frame(
+            self.data_root,
+            self.config.dexycb.subject,
+            frame_key,
+            load_rgb=True,
+            load_depth=True,
+        )
+
+        grasp_ind = frame_data["grasp_ind"]
+        obj_rot = frame_data["obj_poses"][grasp_ind, :3, :3]
+        obj_trans = frame_data["obj_poses"][grasp_ind, :3, 3]
+
+        return {
+            "rgb": frame_data["rgb"],
+            "depth": frame_data["depth"],
+            "mano_params": frame_data["mano_pose"],
+            "mano_trans": frame_data["mano_trans"],
+            "mano_betas": frame_data["mano_betas"],
+            "joints_2d": frame_data["joints_2d"],
+            "joints_3d": frame_data["joints_3d"],
+            "obj_rot": obj_rot,
+            "obj_trans": obj_trans,
+            "obj_class": self.obj_class_mapping[frame_data["grasped_id"]],
+            "obj_name": frame_data["grasped_name"],
+            "camera_intrinsics": frame_data["K"],
+            "hand_valid": frame_data["hand_valid"],
+            "mano_side": frame_data["mano_side"],
+            "sequence": frame_key.sequence,
+            "serial": frame_key.serial,
+            "frame": frame_key.frame,
+            "is_active": self._is_active_object(global_idx),
+            "sample_idx": int(global_idx),
+        }
 
 
 def collate_fn(batch: list[dict]) -> dict[str, torch.Tensor]:
