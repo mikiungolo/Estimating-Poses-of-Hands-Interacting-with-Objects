@@ -34,6 +34,13 @@ dexycb:
       name: "models.tar.gz"                # ~1.4 GB: YCB object meshes (ADD, PD, rendering)
       drive_id: "1cAzlQBpcTatI5ykYQ8ziQiHLUG_a_UpM"
 
+# === ACTIVE OBJECT (Part 1, scripts/compute_active_object.py) ===
+# active object = object on the table closest to the MANO hand mesh, if closer than threshold_mm
+active_object:
+  threshold_mm: 5.0          # hand-object distance below this -> direct contact
+  surface_samples: 50000     # points sampled on each YCB mesh (~1 mm spacing)
+  output: "${output_dir}/active_object.npz"
+
 # === EXPERIMENT TRACKING: Weights & Biases ===
 wandb:
   project: "hoi-dexycb"
