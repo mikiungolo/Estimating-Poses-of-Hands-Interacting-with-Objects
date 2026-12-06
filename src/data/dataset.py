@@ -136,8 +136,7 @@ class DexYCBDataset(Dataset):
         e i vertici della mesh dell'oggetto (posizionati con la posa ground truth)
         viene confrontata con una soglia di 3 millimetri.
         """
-        global_idx = self.indices[idx]
-        frame_key = self.all_frame_keys[global_idx]
+        frame_key = self.all_frame_keys[idx]
 
         frame_data = load_frame(
             self.data_root,
@@ -202,8 +201,7 @@ class DexYCBDataset(Dataset):
             'sample_idx': int,
         }
         """
-        global_idx = self.indices[idx]
-        frame_key = self.all_frame_keys[global_idx]
+        frame_key = self.all_frame_keys[idx]
 
         frame_data = load_frame(
             self.data_root,
@@ -266,8 +264,7 @@ class DexYCBDataset(Dataset):
 
     def get_sample_info(self, idx: int) -> dict[str, Any]:
         """Metadata for debugging/visualization (no transform)."""
-        global_idx = self.indices[idx]
-        frame_key = self.all_frame_keys[global_idx]
+        frame_key = self.all_frame_keys[idx]
 
         frame_data = load_frame(
             self.data_root,
@@ -307,5 +304,6 @@ class DexYCBDataset(Dataset):
 def collate_fn(batch: list[dict]) -> dict[str, torch.Tensor]:
     """Custom collate for variable size tensors if needed."""
     return torch.utils.data.default_collate(batch)
+
 
 
