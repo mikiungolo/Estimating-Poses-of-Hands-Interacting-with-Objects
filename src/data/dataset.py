@@ -27,7 +27,7 @@ import torch
 from omegaconf import DictConfig
 from torch.utils.data import Dataset
 
-from src.data.dexycb_io import build_index, FrameKey, load_intrinsics, load_meta
+from src.data.dexycb_io import build_index, FrameKey, load_frame, load_intrinsics, load_meta
 from src.data.splits import get_sequence_splits
 from src.utils.geometry import load_obj_mesh, compute_min_vertex_distance, transform_points
 
