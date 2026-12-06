@@ -4,6 +4,7 @@ Use pytorch3d.transforms where possible.
 """
 from __future__ import annotations
 
+import numpy as np
 import torch
 
 
