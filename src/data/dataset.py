@@ -30,6 +30,7 @@ from torch.utils.data import Dataset
 from src.data.dexycb_io import build_index, FrameKey, load_frame, load_intrinsics, load_meta
 from src.data.splits import get_sequence_splits
 from src.utils.geometry import load_obj_mesh, compute_min_vertex_distance, transform_points
+from src.utils.mano import load_mano_params, mano_file, mano_forward_np
 
 
 class DexYCBDataset(Dataset):
@@ -135,9 +136,6 @@ class DexYCBDataset(Dataset):
         e i vertici della mesh dell'oggetto (posizionati con la posa ground truth)
         viene confrontata con una soglia di 3 millimetri.
         """
-        import smplx
-        import torch
-
         frame_key = self.all_frame_keys[idx]
 
         frame_data = load_frame(
@@ -160,23 +158,10 @@ class DexYCBDataset(Dataset):
         if not hand_valid:
             return False
 
-        # 1. Genera mesh della mano via MANO layer
-        mano_layer = smplx.create(
-            model_path=str(self.config.mano_dir),
-            model_type="mano",
-            is_rght=True if mano_side == "right" else False,
-            num_pca_comps=45,
-            flat_hand_mean=False,
-        ).to(torch.device("cpu"))
-
-        mano_output = mano_layer(
-            global_orient=torch.from_numpy(mano_pose[:3]).unsqueeze(0).float(),
-            hand_pose=torch.from_numpy(mano_pose[3:48]).unsqueeze(0).float(),
-            betas=torch.from_numpy(mano_betas).unsqueeze(0).float(),
-            transl=torch.from_numpy(mano_trans).unsqueeze(0).float(),
-        )
-        hand_verts = mano_output.vertices.squeeze(0).detach().cpu().numpy()  # (778, 3) in metri
-        hand_verts_mm = hand_verts * 1000.0  # converti in millimetri
+        # 1. Genera mesh della mano via MANO (NumPy, no smplx)
+        mano_params = load_mano_params(mano_file(self.config.mano_dir, mano_side))
+        hand_verts, _ = mano_forward_np(mano_params, mano_pose, mano_betas, mano_trans)
+        hand_verts_mm = hand_verts * 1000.0  # mano_forward_np returns meters
 
         # 2. Carica mesh oggetto afferrato
         obj_mesh_path = Path(self.data_root) / "models" / grasped_name / "textured_simple.obj"
