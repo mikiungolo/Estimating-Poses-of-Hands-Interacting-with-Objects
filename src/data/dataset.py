@@ -201,7 +201,8 @@ class DexYCBDataset(Dataset):
             'sample_idx': int,
         }
         """
-        frame_key = self.all_frame_keys[idx]
+        global_idx = self.indices[idx]
+        frame_key = self.all_frame_keys[global_idx]
 
         frame_data = load_frame(
             self.data_root,
@@ -264,7 +265,8 @@ class DexYCBDataset(Dataset):
 
     def get_sample_info(self, idx: int) -> dict[str, Any]:
         """Metadata for debugging/visualization (no transform)."""
-        frame_key = self.all_frame_keys[idx]
+        global_idx = self.indices[idx]
+        frame_key = self.all_frame_keys[global_idx]
 
         frame_data = load_frame(
             self.data_root,
