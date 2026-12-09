@@ -273,6 +273,7 @@ Il ramo della Coppia 1 (`task1.1`, con Dataset, EDA e split) è stato unito in `
 | `main.ipynb` | Tenuta la versione di `main`, con la cella 2.0 (EDA) della Coppia 1, e applicate solo le 5 righe della Coppia 2 (scala della profondità a 2 m, pose valide in 2B.3 e 2B.4, frame misurati in 2B.6). Il file non è stato riformattato |
 | `src/data/dataset.py` | **Active object unificato:** `_is_active_object` legge la tabella `active_object.npz` (una sola volta, all'avvio del Dataset) invece di ricalcolare la distanza a ogni immagine |
 | `src/data/dataset.py` | **Parametri della camera:** `__getitem__` restituisce il K **della camera di quell'immagine**. Prima usava il K della prima camera per tutte e 8, che hanno parametri diversi, e le proiezioni 3D→2D sarebbero state sbagliate per 7 camere su 8 |
+| `src/data/eda.py` | Il controllo dell'errore di riproiezione (cella 2.0) usa il primo frame **con la mano**. Prima usava il primo frame in assoluto, che non ha la mano: i giunti valevano −1000 (valore segnaposto) e l'errore stampato era circa 10¹¹ pixel, un numero privo di significato |
 | `src/utils/geometry.py`, `src/utils/__init__.py` | Rimosse `load_obj_mesh` e `compute_min_vertex_distance`, che servivano solo al vecchio calcolo e duplicavano `objects.py` e `contact.py` |
 
 ### Perché un'unica definizione di active object
@@ -294,9 +295,11 @@ Il ramo della Coppia 1 (`task1.1`, con Dataset, EDA e split) è stato unito in `
   - se la tabella manca, l'errore spiega cosa fare;
   - ogni immagine usa il K della sua camera.
 - Test: 13 passati; i 3 che richiedono il file MANO sono stati verificati su Colab con i dati veri (blocco 5).
+- **Su Colab con i dati veri** (09/12): tutte le celle delle sezioni 1, 2 e 2B eseguite senza errori; 22 test passati e 6 saltati; 46.512 immagini di train da 80 sequenze; 8 K diversi in un batch, con errore 3D→2D di 0.0 px su ogni immagine con la mano; 69% dei frame con active object a 5 mm.
 
 ### Da decidere per il training (Parte 3)
-Come usare i frame **senza** active object: il Dataset li segnala con `is_active = False`. Per esempio si può escluderli dalla loss dell'oggetto, oppure dare loro un peso minore. Va deciso quando si scrive la loss e motivato nel report.
+- **Frame senza active object:** il Dataset li segnala con `is_active = False`. Per esempio si può escluderli dalla loss dell'oggetto, oppure dare loro un peso minore. Va deciso quando si scrive la loss e motivato nel report.
+- **Frame senza mano** (circa il 5%: 6928 frame su 7270 hanno la mano): i giunti 2D valgono −1 e quelli 3D −1000, che sono valori segnaposto. Il Dataset oggi **non** restituisce un flag per riconoscerli. Prima di scrivere la loss bisogna escluderli, altrimenti la rete impara a predire −1000. Si può aggiungere `"hand_valid"` al dizionario di `__getitem__` (il valore c'è già in `load_frame`), oppure riconoscere i −1000 nella loss.
 
 ---
 

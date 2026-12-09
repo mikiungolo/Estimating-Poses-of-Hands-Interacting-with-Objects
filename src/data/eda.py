@@ -69,7 +69,10 @@ def check_reprojection_error(data_root: Union[str, Path], subject: str) -> float
         print("No frames found")
         return 0.0
 
-    sample = load_frame(data_root, subject, index[0])
+    for key in index:  # first frame with an annotated hand (no-hand frames hold -1000 placeholders)
+        sample = load_frame(data_root, subject, key)
+        if sample["hand_valid"]:
+            break
     reproj = project_points(sample["joints_3d"], sample["K"])
     error = (reproj - sample["joints_2d"])
     mean_error = (error[:, 0] ** 2 + error[:, 1] ** 2).mean() ** 0.5
