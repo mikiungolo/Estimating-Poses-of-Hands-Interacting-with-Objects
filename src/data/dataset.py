@@ -29,8 +29,7 @@ from torch.utils.data import Dataset
 
 from src.data.dexycb_io import build_index, FrameKey, load_frame, load_intrinsics, load_meta
 from src.data.splits import get_sequence_splits
-from src.utils.geometry import load_obj_mesh, compute_min_vertex_distance, transform_points
-from src.utils.mano import load_mano_params, mano_file, mano_forward_np
+from src.utils.contact import NO_OBJECT, active_lookup, load_active_object_table
 
 
 class DexYCBDataset(Dataset):
@@ -66,6 +65,8 @@ class DexYCBDataset(Dataset):
         self.camera_intrinsics = self._get_camera_intrinsics()
 
         self.obj_class_mapping = self._build_obj_class_mapping()
+
+        self.active_objects = self._load_active_objects()
 
         print(f"DexYCBDataset({split}): {len(self)} samples")
 
@@ -107,9 +108,9 @@ class DexYCBDataset(Dataset):
 
     def _get_camera_intrinsics(self) -> np.ndarray:
         """
-        Returns the camera intrinsics matrix K (3x3, float32) for the reference camera
-        in the monocular setting. Uses the serial of the first camera (serials[0]) of
-        the first sequence in the complete index.
+        Reference intrinsics K (3x3, float32): the camera of the first frame in the index.
+        The 8 DexYCB cameras have different intrinsics, so __getitem__ returns the K of
+        each frame's own camera (from load_frame), not this one.
         """
         first_key = self.all_frame_keys[0]
         K = load_intrinsics(self.data_root, first_key.serial)
@@ -129,57 +130,27 @@ class DexYCBDataset(Dataset):
         assert len(sorted_ids) <= 20, f"Troppi classi uniche: {len(sorted_ids)} > 20"
         return {dexycb_id: idx for idx, dexycb_id in enumerate(sorted_ids)}
 
-    def _is_active_object(self, idx: int) -> bool:
-        """Determina se l'oggetto afferrato è in contatto fisico con la mano (< 3mm).
-
-        La distanza minima tra i vertici della mesh della mano (generata via MANO layer)
-        e i vertici della mesh dell'oggetto (posizionati con la posa ground truth)
-        viene confrontata con una soglia di 3 millimetri.
+    def _load_active_objects(self) -> dict[tuple[str, int], int]:
         """
-        frame_key = self.all_frame_keys[idx]
+        Active object of every (sequence, frame), read from the table computed once by
+        scripts/compute_active_object.py (config.active_object.output, notebook cell 2B.5).
 
-        frame_data = load_frame(
-            self.data_root,
-            self.config.dexycb.subject,
-            frame_key,
-            load_rgb=False,
-            load_depth=False,
-        )
+        Definition (src/utils/contact.py): the object on the table closest to the MANO hand
+        mesh, if its surface is closer than config.active_object.threshold_mm (5 mm);
+        otherwise the frame has no active object (NO_OBJECT).
+        """
+        path = Path(self.config.active_object.output)
+        if not path.exists():
+            raise FileNotFoundError(
+                f"{path} not found: run scripts/compute_active_object.py "
+                "(notebook cell 2B.5) before building the dataset"
+            )
+        return active_lookup(load_active_object_table(path))
 
-        mano_side = frame_data["mano_side"]
-        mano_betas = frame_data["mano_betas"]
-        mano_pose = frame_data["mano_pose"]
-        mano_trans = frame_data["mano_trans"]
-        obj_poses = frame_data["obj_poses"]
-        grasp_ind = frame_data["grasp_ind"]
-        grasped_name = frame_data["grasped_name"]
-        hand_valid = frame_data["hand_valid"]
-
-        if not hand_valid:
-            return False
-
-        # 1. Genera mesh della mano via MANO (NumPy, no smplx)
-        mano_params = load_mano_params(mano_file(self.config.mano_dir, mano_side))
-        hand_verts, _ = mano_forward_np(mano_params, mano_pose, mano_betas, mano_trans)
-        hand_verts_mm = hand_verts * 1000.0  # mano_forward_np returns meters
-
-        # 2. Carica mesh oggetto afferrato
-        obj_mesh_path = Path(self.data_root) / "models" / grasped_name / "textured_simple.obj"
-        obj_verts, _ = load_obj_mesh(obj_mesh_path)
-
-        # 3. Trasforma mesh oggetto con posa ground truth
-        obj_rot = obj_poses[grasp_ind, :3, :3]      # (3, 3)
-        obj_trans = obj_poses[grasp_ind, :3, 3]     # (3,) in millimetri
-        obj_verts_transformed = transform_points(
-            torch.from_numpy(obj_verts).float(),
-            torch.from_numpy(obj_rot).float(),
-            torch.from_numpy(obj_trans).float(),
-        ).numpy()  # (V_obj, 3) in millimetri
-
-        # 4. Distanza minima vertex-to-vertex
-        min_dist = compute_min_vertex_distance(hand_verts_mm, obj_verts_transformed)
-
-        return min_dist < 3.0
+    def _is_active_object(self, idx: int) -> bool:
+        """True if the frame of all_frame_keys[idx] has an active object (hand-object contact)."""
+        key = self.all_frame_keys[idx]
+        return self.active_objects.get((key.sequence, key.frame), NO_OBJECT) != NO_OBJECT
 
     def __len__(self) -> int:
         return len(self.indices)
@@ -247,7 +218,7 @@ class DexYCBDataset(Dataset):
             self._is_active_object(global_idx), dtype=torch.bool
         )
 
-        camera_intrinsics = torch.from_numpy(self.camera_intrinsics).float()
+        camera_intrinsics = torch.from_numpy(K).float()  # K of this frame's camera
 
         return {
             "rgb": rgb_transformed,

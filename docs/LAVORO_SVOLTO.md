@@ -11,6 +11,15 @@ Per ogni blocco trovi:
 - **Scelte da motivare nel report**;
 - **Cosa resta aperto**.
 
+## Come aprire il notebook su Colab
+
+- **Ramo `main`:** pulsante **Open In Colab** in cima al README della repo.
+- **Un altro ramo:** stesso link, cambiando solo il nome del ramo:
+  `https://colab.research.google.com/github/mikiungolo/Estimating-Poses-of-Hands-Interacting-with-Objects/blob/NOME-DEL-RAMO/main.ipynb`
+  (cioè l'indirizzo del file su GitHub con `colab.research.google.com/github/` al posto di `github.com/`).
+- **In alternativa, da Colab:** File → Apri notebook → scheda GitHub → `mikiungolo/Estimating-Poses-of-Hands-Interacting-with-Objects` → scegli il ramo → `main.ipynb`.
+- In ogni caso, nella cella **1.1** metti lo stesso nome del ramo in `BRANCH`.
+
 ## Indice
 
 | # | Blocco | Data | Ramo |
@@ -18,6 +27,9 @@ Per ogni blocco trovi:
 | 1 | [Setup del progetto (Fase 0)](#1-setup-del-progetto-fase-0) | 28/11/2026 | `main` |
 | 2 | [Funzione condivisa di lettura del dataset](#2-funzione-condivisa-di-lettura-del-dataset) | 29/11/2026 | `main` |
 | 3 | [Parte 1 · Coppia 2: rappresentazione di mano e oggetti, active object](#3-parte-1--coppia-2-rappresentazione-di-mano-e-oggetti-active-object) | 30/11/2026 | `task1---coppia2` |
+| 4 | [Revisione del ramo task1-fra: oggetti senza posa](#4-revisione-del-ramo-task1-fra-oggetti-senza-posa) | 04/12/2026 | `task1-fra` |
+| 5 | [Parte 1 · Coppia 2: risultati sui dati veri](#5-parte-1--coppia-2-risultati-sui-dati-veri) | 04/12/2026 | `task1-fra` |
+| 6 | [Parte 1 completa in main: unione delle due coppie](#6-parte-1-completa-in-main-unione-delle-due-coppie) | 09/12/2026 | `main` |
 
 ---
 
@@ -79,7 +91,7 @@ In totale circa 58.000 immagini, contando le 8 camere.
 | Chiave | Forma | Unità e significato |
 |---|---|---|
 | `rgb` | (480, 640, 3) | immagine |
-| `depth` | (480, 640) | profondità (in mm, da confermare sui dati veri) |
+| `depth` | (480, 640) | profondità in **mm** (verificato sui dati veri, vedi blocco 5); 0 = non misurata |
 | `joints_2d` | (21, 2) | giunti della mano in pixel |
 | `joints_3d` | (21, 3) | giunti in 3D, **millimetri**, sistema della camera |
 | `mano_pose` | (48,) | 3 rotazione globale + 45 coefficienti PCA delle dita |
@@ -136,7 +148,7 @@ Proiettando `joints_3d` con `K` si ottiene `joints_2d` con un errore **sotto mez
 | Traslazione | `mano_trans`, in **metri**, sommata alla fine | – |
 | Giunti | 16 di MANO + 5 punte delle dita (vertici 745, 317, 444, 556, 673), **riordinati** nell'ordine DexYCB | giunti scambiati tra le dita |
 
-**Verifica:** su un frame reale i 21 giunti ricostruiti coincidono con `joints_3d` con un errore medio di **0,7 mm**, dovuto solo all'arrotondamento. Nel notebook (2B.2) lo stesso controllo si fa su 300 immagini a caso.
+**Verifica:** su un frame reale, con i numeri copiati arrotondati a 3 decimali, i 21 giunti ricostruiti coincidono con `joints_3d` con un errore medio di **0,7 mm**, dovuto solo all'arrotondamento. Nel notebook (2B.2) lo stesso controllo si fa su 300 immagini a caso: sui dati veri l'errore è **0,11 mm** (blocco 5).
 
 ### Step 2–3 – Figure
 - **2B.3 (Figura 2 della traccia):** RGB con i giunti 2D, mappa di profondità, giunti 3D, e per ogni oggetto posizione e rotazione (frecce degli assi x, y, z). Salvata in `outputs/data_inspection.png`.
@@ -172,10 +184,119 @@ Il Dataset lo legge con `src.utils.contact.active_lookup()`.
 
 ### Cosa resta aperto
 - **Come gestire i frame senza active object**, da decidere nel Dataset (Coppia 1): scartarli dal training dell'oggetto o tenerli con un'etichetta. Va scritto nel report.
-- Da confermare sui dati veri: l'unità della profondità, come DexYCB segna una mano non annotata (penso con `-1`), i nomi dei file delle mesh in `models/`, e se ci sono sequenze con la mano sinistra (2B.2 lo stampa).
+- ~~Da confermare sui dati veri~~ Confermati nel blocco 5: profondità in mm, mani non annotate riconosciute, mesh caricate correttamente, 50 sequenze con la mano sinistra.
 
 ### Cosa NON fa questa parte
 Classe Dataset, ritaglio sulla mano, split 80/10/10, augmentation: sono della **Coppia 1**.
+
+---
+
+## 4. Revisione del ramo task1-fra: oggetti senza posa
+
+**Riferimento alla traccia:** stessa del blocco 3 (*"an active object is strictly defined as an object in direct contact with the hand in a given frame"*).
+
+### Cosa è emerso sui dati veri
+Eseguendo la sezione 2B sui dati veri, Frattox ha scoperto che in alcuni frame DexYCB **non ha la posa di un oggetto** e la scrive come una matrice di **tutti zeri**. Il codice del blocco 3 la trattava come una posa vera: con una rotazione fatta di soli zeri tutta la mano "collassa" in un punto, la distanza calcolata non ha senso, e poteva far scegliere l'active object sbagliato.
+
+### Modifiche (ramo `task1-fra`)
+| Chi | File | Modifica |
+|---|---|---|
+| Frattox | `scripts/compute_active_object.py` | Gli oggetti senza posa vengono esclusi dal calcolo della distanza |
+| Frattox | `src/utils/contact.py` | `select_active_object` gestisce il caso in cui nessun oggetto ha una distanza valida: niente active object |
+| Frattox | `tests/test_mano.py` | Il test trova MANO anche quando c'è solo il file "clean" |
+| Revisione | `src/utils/objects.py` | Nuova funzione `is_valid_pose()`: una posa è valida se è finita e la rotazione ha determinante 1. Un controllo unico, usato ovunque |
+| Revisione | `scripts/compute_active_object.py` | Per un oggetto senza posa la distanza è `nan` ("non misurabile") invece di `inf` ("infinitamente lontano") |
+| Revisione | `src/utils/contact.py` | Le statistiche distinguono i frame con la mano (`frames_with_hand`) da quelli davvero misurati, con mano e almeno un oggetto con posa (`frames_measured`) |
+| Revisione | `main.ipynb` | Le celle 2B.3 e 2B.4 non disegnano gli oggetti senza posa, che altrimenti comparirebbero come "fantasmi"; 2B.6 usa solo i frame misurati; `BRANCH` torna `"main"` |
+| Revisione | `tests/test_contact.py` | Test per pose mancanti e per `is_valid_pose`; rimosso un import inutilizzato in `tests/test_mano.py` |
+
+### Verifica
+Mini-dataset con pose azzerate di proposito (un oggetto in 10 frame, tutti gli oggetti in 3 frame): l'oggetto senza posa viene ignorato; i frame senza alcuna posa risultano non misurati e senza active object; tutte le celle 2B girano; 16 test su 16 passati.
+
+### Da scrivere nel report
+Che gli oggetti senza posa (tutti zeri) vengono esclusi dalla ricerca dell'active object. Sui dati veri del soggetto 1, nei frame con la mano annotata non ce ne sono (`frames_measured` = `frames_with_hand` = 6.928, blocco 5): la protezione resta per i frame senza mano e per eventuali altri soggetti.
+
+---
+
+## 5. Parte 1 · Coppia 2: risultati sui dati veri
+
+Esecuzione completa della sezione 2B su Colab (04/12/2026, commit `5ea032c`; figura della profondità rigenerata con il commit `006ed27`), soggetto 1 di DexYCB. Le figure sono in `<Drive>/HOI_Project/outputs/`: `data_inspection.png`, `active_object_stats.png`, `active_object_examples.png`; la tabella è `active_object.npz`.
+
+### I numeri
+| Cosa | Valore |
+|---|---|
+| Sequenze | 100: **50 con la mano destra, 50 con la sinistra** |
+| Frame (sequenza × frame) | 7.270, di cui **6.928 (95%) con la mano annotata**; i 342 senza mano sono soprattutto i primi frame delle sequenze |
+| Errore MANO (giunti ricostruiti vs `joint_3d`, 300 immagini) | **media 0,11 mm, massimo 0,24 mm** |
+| Frame con active object (soglia 5 mm) | **4.792 su 6.928 (69%)** |
+| Active object = oggetto afferrato secondo DexYCB | **100%** dei frame con active object |
+| Sequenze con almeno un contatto | 100 su 100 |
+| Primo contatto | in media al **32%** della sequenza (tra il 19% e il 54%) |
+| Frame che perdono il contatto dopo la presa | 15 su più di 4.700 |
+| Oggetti senza posa nei frame misurati | 0 (la protezione del blocco 4 qui non entra in gioco) |
+| Quota di frame con active object per oggetto | dal 62% (pennarello) al 75% (trapano) |
+
+### Scelta della soglia
+| Soglia | 2 mm | 5 mm | 10 mm | 20 mm |
+|---|---|---|---|---|
+| Frame con active object | 66,2% | **69,2%** | 71,4% | 74,8% |
+
+Le distanze si dividono in due gruppi netti: 4.509 frame **sotto 1 mm** (mano sull'oggetto) e 1.749 **oltre 20 mm** (mano lontana), con pochi frame in mezzo (circa 670 tra 1 e 20 mm). Per questo il risultato cambia poco con la soglia: 5 mm, il valore usato nella traccia per il contatto, è una scelta solida.
+
+### Cosa mostrano le figure
+- **Figura di ispezione (2B.3):** giunti 2D sulla mano, mappa di profondità, giunti 3D e assi di ogni oggetto.
+  - **Profondità in millimetri** (confermato): i giunti della mano sono a circa 850 mm dalla camera (`joints_3d`) e nella mappa la mano risulta intorno ai 1.000 mm.
+  - **Scala dei colori:** con la scala automatica alcuni pixel non validi (fino a circa 60.000 mm) rendevano tutta la mappa viola. Lo sfondo del laboratorio arriva a 8–14 m, quindi anche togliendo quei pixel mano e oggetti restavano schiacciati in un solo colore. La scala è quindi fissata sulla **zona dell'interazione, fino a 2 m**: mano, oggetti e tavolo hanno colori distinti, lo sfondo lontano diventa un colore unico.
+- **Mesh (2B.4):** la mesh MANO e le mesh YCB combaciano con mano e oggetti veri.
+- **Distanza nel tempo (2B.6):** in ogni sequenza la distanza scende (avvicinamento), va sotto 5 mm (presa) e ci resta (sollevamento).
+- **Esempi (2B.7):** banana tenuta in mano a 0,3 mm. Nell'altro esempio la mano *sembra* sulla caraffa nell'immagine, ma in 3D è a 72 mm: la sequenza è a metà avvicinamento (135 → 108 → 87 → 72 → 62 mm…) e il contatto arriva 9 frame dopo. Sovrapporsi in 2D non vuol dire toccarsi in 3D: è l'ambiguità di profondità di cui parla la traccia.
+
+### Frase pronta per il report
+*"We reconstruct the MANO hand mesh with a mean joint error of 0.11 mm with respect to the DexYCB annotations, for both right- and left-hand sequences. We define the active object as the YCB object whose surface is within 5 mm of the hand mesh: 69% of the 6,928 frames with an annotated hand have an active object, which always coincides with the grasped object annotated in DexYCB. The hand-object distance is bimodal (below 1 mm vs. above 20 mm), so the result is robust to the threshold (66-75% for 2-20 mm)."*
+
+### Cosa resta per la Parte 1
+Unione con il lavoro della Coppia 1: vedi blocco 6.
+
+---
+
+## 6. Parte 1 completa in main: unione delle due coppie
+
+**Riferimento alla traccia:** *"First, create a dataset class to load the images and annotations of the dataset"* e *"Frames without active contact must be identified and handled accordingly."*
+
+### Cosa era successo
+Il ramo della Coppia 1 (`task1.1`, con Dataset, EDA e split) è stato unito in `main` insieme a una versione di `task1-fra` **precedente** agli ultimi 5 commit della Coppia 2 (blocchi 4 e 5). Inoltre il Dataset ricalcolava l'active object per conto suo, con regole diverse da quelle del blocco 3.
+
+### Modifiche (direttamente su `main`)
+| File | Modifica |
+|---|---|
+| `src/utils/objects.py`, `src/utils/contact.py`, `scripts/compute_active_object.py`, `tests/test_contact.py`, `tests/test_mano.py`, `README.md`, questo diario | Riportati alla versione finale della Coppia 2 (blocchi 4 e 5): pose valide, statistiche sui frame misurati, pulsante Colab |
+| `main.ipynb` | Tenuta la versione di `main`, con la cella 2.0 (EDA) della Coppia 1, e applicate solo le 5 righe della Coppia 2 (scala della profondità a 2 m, pose valide in 2B.3 e 2B.4, frame misurati in 2B.6). Il file non è stato riformattato |
+| `src/data/dataset.py` | **Active object unificato:** `_is_active_object` legge la tabella `active_object.npz` (una sola volta, all'avvio del Dataset) invece di ricalcolare la distanza a ogni immagine |
+| `src/data/dataset.py` | **Parametri della camera:** `__getitem__` restituisce il K **della camera di quell'immagine**. Prima usava il K della prima camera per tutte e 8, che hanno parametri diversi, e le proiezioni 3D→2D sarebbero state sbagliate per 7 camere su 8 |
+| `src/utils/geometry.py`, `src/utils/__init__.py` | Rimosse `load_obj_mesh` e `compute_min_vertex_distance`, che servivano solo al vecchio calcolo e duplicavano `objects.py` e `contact.py` |
+
+### Perché un'unica definizione di active object
+| | Calcolo precedente nel Dataset | Definizione unica (blocco 3) |
+|---|---|---|
+| Soglia | 3 mm | **5 mm** (valore della traccia, `config.active_object.threshold_mm`) |
+| Distanza | vertice-vertice | punto-superficie (campioni a circa 1 mm) |
+| Oggetti considerati | solo quello afferrato | tutti quelli sul tavolo |
+| Quando | a ogni immagine caricata (MANO + mesh ogni volta) | una volta per tutto il dataset (cella 2B.5) |
+
+- Con la distanza **vertice-vertice** una mano appoggiata al centro di una faccia grande dell'oggetto risulta lontana, perché i vertici della mesh possono essere distanti diversi millimetri; con una soglia piccola si perdono contatti veri. La distanza dalla superficie evita il problema.
+- Sui dati veri la scelta della soglia cambia poco: 66% dei frame con active object a 2 mm, 69% a 5 mm (blocco 5). Per cambiarla basta modificare `threshold_mm` e rilanciare la cella 2B.5.
+- Il Dataset ora richiede che `active_object.npz` esista: se manca, dà un errore che dice di eseguire la cella 2B.5.
+
+### Verifica
+- Mini-dataset finto con 10 sequenze, 2 camere con parametri diversi e una tabella dell'active object nota:
+  - lo split è per sequenza, senza sovrapposizioni (8/1/1);
+  - l'active object letto dal Dataset coincide con la tabella su tutte le 80 immagini;
+  - se la tabella manca, l'errore spiega cosa fare;
+  - ogni immagine usa il K della sua camera.
+- Test: 13 passati; i 3 che richiedono il file MANO sono stati verificati su Colab con i dati veri (blocco 5).
+
+### Da decidere per il training (Parte 3)
+Come usare i frame **senza** active object: il Dataset li segnala con `is_active = False`. Per esempio si può escluderli dalla loss dell'oggetto, oppure dare loro un peso minore. Va deciso quando si scrive la loss e motivato nel report.
 
 ---
 

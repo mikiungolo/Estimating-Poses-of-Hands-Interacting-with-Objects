@@ -1,5 +1,11 @@
 # HOI Pose Estimation - PoliTo Advanced ML 2026-27
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/mikiungolo/Estimating-Poses-of-Hands-Interacting-with-Objects/blob/main/main.ipynb) `main.ipynb` on the `main` branch
+
+To open another branch, replace `main` with the branch name in the link:
+`https://colab.research.google.com/github/mikiungolo/Estimating-Poses-of-Hands-Interacting-with-Objects/blob/<branch>/main.ipynb`
+and set the same name in `BRANCH` (cell 1.1).
+
 ## Overview
 Hand-Object Interaction (HOI) pose estimation with Transformers (HaMeR) on DexYCB dataset.
 
@@ -50,7 +56,8 @@ Never commit the dataset, `MANO_*.pkl`, checkpoints or W&B files (see `.gitignor
   (key icon on the left) as `WANDB_API_KEY`, with notebook access enabled
 
 ### Run
-1. Open `main.ipynb` in Colab: File -> Open notebook -> GitHub -> paste the repo URL.
+1. Open `main.ipynb` in Colab with the **Open In Colab** button at the top of this README
+   (or File -> Open notebook -> GitHub -> paste the repo URL -> choose the branch).
 2. Runtime -> Change runtime type -> **T4 GPU**.
 3. Run the **Setup** section (1.1 -> 1.6):
    - clones/updates the repo and installs the dependencies of `pyproject.toml`

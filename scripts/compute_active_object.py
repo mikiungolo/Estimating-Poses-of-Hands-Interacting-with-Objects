@@ -14,7 +14,8 @@ one row per (sequence, frame):
     sequence, frame, serial (view used, "" if the hand is not annotated in any view)
     hand_valid        bool
     ycb_ids           (N, 8) int, objects on the table (padded with -1)
-    obj_dist_mm       (N, 8) float32, hand distance to each of them (nan padding)
+    obj_dist_mm       (N, 8) float32, hand distance to each of them
+                      (nan for padding and for objects without a pose in that frame)
     min_dist_mm       float32, distance to the closest object (nan without hand)
     active_ycb_id     int, active object or -1
     grasped_id        int, object that DexYCB marks as grasped (meta.yml), for comparison
@@ -51,7 +52,7 @@ from src.utils.contact import (  # noqa: E402
     select_active_object,
 )
 from src.utils.mano import load_mano_params, mano_file, mano_from_sample  # noqa: E402
-from src.utils.objects import ycb_surface_points  # noqa: E402
+from src.utils.objects import is_valid_pose, ycb_surface_points  # noqa: E402
 
 MAX_OBJECTS = 8
 
@@ -110,10 +111,9 @@ def main() -> None:
                 active, closest = NO_OBJECT, np.nan
             else:
                 verts, _ = mano_from_sample(mano[side], sample)
+                # objects without a pose in this frame (all zeros in DexYCB) -> distance unknown
                 d = np.array([
-                    surface(int(oid)).distance(verts, pose)
-                    if np.isfinite(pose).all() and np.any(pose != 0.0)
-                    else np.inf
+                    surface(int(oid)).distance(verts, pose) if is_valid_pose(pose) else np.nan
                     for oid, pose in zip(ycb_ids, sample["obj_poses"], strict=True)
                 ])
                 dist[: len(d)] = d

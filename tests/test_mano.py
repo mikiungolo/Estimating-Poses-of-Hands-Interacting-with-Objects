@@ -5,7 +5,6 @@ The tests that need the MANO file look for it in $MANO_DIR, then in the project
 folder on Google Drive; they are skipped if it is not there.
 """
 import os
-from pathlib import Path
 
 import numpy as np
 import pytest
