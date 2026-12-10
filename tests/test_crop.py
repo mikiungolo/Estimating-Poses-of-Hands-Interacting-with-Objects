@@ -9,6 +9,7 @@ from src.data.crop import (
     from_crop_coords,
     hand_crop_box,
     to_crop_coords,
+    visible_fraction,
 )
 
 JOINTS = np.array([[300.0, 200.0], [340.0, 260.0], [320.0, 230.0]])  # box 40 x 60 px
@@ -30,6 +31,14 @@ def test_wide_hand_uses_hamer_aspect_ratio():
 def test_no_hand_gives_centred_square():
     box = hand_crop_box(-np.ones((21, 2)), False, (480, 640))
     assert np.allclose(box, [320.0, 240.0, 480.0])
+
+
+def test_visible_fraction():
+    assert visible_fraction(JOINTS, (480, 640)) == 1.0
+    below = JOINTS + [0.0, 400.0]                     # y = 600-660: under a 480-pixel image
+    assert visible_fraction(below, (480, 640)) == 0.0
+    half = np.array([[10.0, 10.0], [700.0, 10.0]])    # one inside, one beyond the right border
+    assert visible_fraction(half, (480, 640)) == 0.5
 
 
 def test_points_round_trip_and_land_in_crop():

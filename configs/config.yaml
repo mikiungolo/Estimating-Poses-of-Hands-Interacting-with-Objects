@@ -53,6 +53,7 @@ data:
   num_workers: 0
   image_size: 256                 # hand crop side in pixels (HaMeR input: 256 x 256, model keeps 256 x 192)
   crop_scale: 2.0                 # crop = tight box around the 2D joints x crop_scale (as in the HaMeR demo)
+  min_visible_fraction: 0.5       # hand_visible: at least this fraction of the 21 joints inside the image
   train_split: 0.8
   val_split: 0.1
   test_split: 0.1

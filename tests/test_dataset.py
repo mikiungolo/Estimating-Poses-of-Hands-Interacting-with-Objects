@@ -50,6 +50,7 @@ class TestDexYCBDataset:
         sample = dataset[0]
         assert "rgb" in sample
         assert "mano_pose" in sample and "hand_valid" in sample and "verts_3d" in sample
+        assert "hand_visible" in sample
         assert sample["rgb"].shape == (3, 256, 256)
         assert sample["mano_rotmat"].shape == (16, 3, 3)
 

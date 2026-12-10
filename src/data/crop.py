@@ -11,6 +11,10 @@ Same recipe as the official HaMeR code (github.com/geopavlakos/hamer, ViTDetData
 The crop is described by box = (cx, cy, side) in pixels of the full image, enough to map
 points between the full image and the crop (to_crop_coords / from_crop_coords).
 Frames without an annotated hand (joints_2d = -1) get a centred square of the image height.
+
+DexYCB annotates the hand in 3D once per scene and projects it into all 8 cameras, so in
+some views the hand is outside the image (joints_2d beyond the borders) although
+hand_valid is True: visible_fraction() measures how much of the hand the camera sees.
 """
 from __future__ import annotations
 
@@ -35,6 +39,13 @@ def hand_crop_box(
     box_w, box_h = hi - lo
     side = scale * max(box_h, box_w / HAMER_ASPECT)
     return np.array([cx, cy, max(side, 1.0)], dtype=np.float32)
+
+
+def visible_fraction(joints_2d: np.ndarray, image_hw: tuple[int, int]) -> float:
+    """Fraction of the 21 joints that fall inside the image (0 = hand out of view)."""
+    h, w = image_hw
+    x, y = joints_2d[:, 0], joints_2d[:, 1]
+    return float(np.mean((x >= 0) & (x < w) & (y >= 0) & (y < h)))
 
 
 def crop_affine(box: np.ndarray, size: int) -> np.ndarray:

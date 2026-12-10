@@ -318,16 +318,17 @@ Il batch della Parte 1 non bastava per HaMeR:
 ### Modifiche (direttamente su `main`)
 | File | Modifica |
 |---|---|
-| `src/data/crop.py` (nuovo) | Ritaglio come nel codice ufficiale di HaMeR: riquadro attorno ai giunti 2D, ingrandito ×2 (`data.crop_scale`), adattato alle proporzioni 192:256 dell'input di HaMeR e reso quadrato; poi ridimensionato a 256×256 (`data.image_size`). Il modello tiene le 192 colonne centrali. Funzioni per passare da coordinate dell'immagine intera a coordinate del ritaglio e viceversa |
+| `src/data/crop.py` (nuovo) | `visible_fraction`: quota di giunti dentro l'immagine (usata per `hand_visible`). Ritaglio come nel codice ufficiale di HaMeR: riquadro attorno ai giunti 2D, ingrandito ×2 (`data.crop_scale`), adattato alle proporzioni 192:256 dell'input di HaMeR e reso quadrato; poi ridimensionato a 256×256 (`data.image_size`). Il modello tiene le 192 colonne centrali. Funzioni per passare da coordinate dell'immagine intera a coordinate del ritaglio e viceversa |
 | `src/utils/mano.py` | `dexycb_full_pose` e `dexycb_pose_to_rotmat`: dalla posa di DexYCB (3 + 45 PCA, con la posa media) alle 16 matrici di rotazione, nello stesso formato dell'output di HaMeR. `mano_forward_np` ora usa la stessa funzione, così non c'è codice doppio |
-| `src/data/dataset.py` | `rgb` è il ritaglio 256×256. Nuovi campi: `crop_box`, `hand_valid`, `is_right`, `verts_3d` (mesh vera in mm), `mano_pose` (prima si chiamava `mano_params`), `mano_rotmat`, `mano_betas`, `mano_trans`. Il Dataset carica i modelli MANO all'avvio e, se mancano, dà un errore chiaro |
-| `configs/config.yaml` | `data.crop_scale: 2.0` |
+| `src/data/dataset.py` | `rgb` è il ritaglio 256×256. Nuovi campi: `crop_box`, `hand_valid`, `hand_visible`, `is_right`, `verts_3d` (mesh vera in mm), `mano_pose` (prima si chiamava `mano_params`), `mano_rotmat`, `mano_betas`, `mano_trans`. Il Dataset carica i modelli MANO all'avvio e, se mancano, dà un errore chiaro |
+| `configs/config.yaml` | `data.crop_scale: 2.0`, `data.min_visible_fraction: 0.5` |
 | `tests/test_crop.py` (nuovo), `tests/test_mano.py`, `tests/test_dataset.py` | Test del ritaglio, della conversione in rotazioni e dei nuovi nomi |
 
 ### Scelte da motivare nel report
 - **Ritaglio:** è la stessa preparazione dell'immagine usata da HaMeR, così il modello pre-addestrato vede immagini simili a quelle su cui è stato allenato. Il riquadro viene dai giunti 2D veri, non da un detector: la valutazione misura la ricostruzione della mano, non la sua localizzazione nell'immagine.
 - **Mani sinistre:** il ritaglio **non** è specchiato. Lo specchia il modello (Coppia 1), che poi ri-specchia il risultato; così fuori dal modello tutto è nel verso giusto.
 - **Frame senza mano:** restano nel Dataset (servono alla Parte 3 per l'oggetto), con `hand_valid = False` e un ritaglio centrale.
+- **Mani fuori dall'inquadratura** (`hand_visible`): DexYCB ricostruisce la mano in 3D una volta per scena e la proietta in tutte le 8 telecamere. In alcune telecamere la mano cade **fuori dall'immagine** (per esempio giunti alle righe 574–703 in un'immagine alta 480): l'annotazione esiste (`hand_valid = True`), ma il ritaglio è nero perché la mano non si vede. Su un campione di 98 immagini con la mano: 5% con la mano tutta fuori, 11% con almeno un giunto fuori. Il gruppo ha deciso di **escluderle da metriche e loss**: `hand_visible = True` solo se almeno metà dei 21 giunti è dentro l'immagine (`data.min_visible_fraction: 0.5`). Restano nel Dataset, come i frame senza mano.
 
 ### Verifica
 Mini-dataset finto con il **modello MANO vero**: una sequenza con la mano destra, una con la sinistra, una senza mano; un pallino bianco disegnato sul polso.
@@ -337,7 +338,8 @@ Mini-dataset finto con il **modello MANO vero**: una sequenza con la mano destra
 - I 21 giunti cadono dentro il ritaglio, e il pallino del polso finisce proprio sul giunto del polso nel ritaglio.
 - Senza mano: `hand_valid = False`, giunti a −1000 / −1, mesh a zero.
 - Il DataLoader funziona anche con la data augmentation.
-- Test: 28 passati, 6 saltati (quelli che richiedono il dataset vero).
+- Test: 29 passati, 6 saltati (quelli che richiedono il dataset vero).
+- **Su Colab con i dati veri** (10/12, commit `a1ae912`): batch con tutti i campi; su 104 immagini (47 mano destra, 51 sinistra, 6 senza mano) i giunti cadono dentro il ritaglio nel 100% dei casi; mesh da `mano_pose` contro `joints_3d`: 0.12 mm in media; ritagli centrati sulla mano (figura controllata a vista); 28 test passati.
 
 ### Da verificare quando si integra HaMeR (Coppia 1)
 `mano_rotmat` contiene le rotazioni **complete** delle articolazioni (posa media già aggiunta). È il formato di un MANO con `flat_hand_mean=True`. Quando si integra il codice ufficiale va controllato che HaMeR usi lo stesso; altrimenti va tolta la posa media prima di confrontare.

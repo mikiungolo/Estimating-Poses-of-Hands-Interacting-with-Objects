@@ -8,6 +8,7 @@ Expected data structure (DexYCB subset 10%):
 - Joints 2D: (21, 2) - pixel coordinates of the full image
 - Joints 3D: (21, 3) - camera coordinates (mm); hand mesh (778, 3) - camera coordinates (mm)
 - Frames without an annotated hand: hand_valid = False (joints 2D = -1, joints 3D = -1000)
+- Hand annotated but out of the camera view: hand_visible = False (see src/data/crop.py)
 - Object 6D pose: rotation (3,3) or quaternion (4,), translation (3,)
 - Object class: int [0-19] (20 YCB classes)
 - Camera intrinsics: (3, 3)
@@ -28,7 +29,7 @@ import torch
 from omegaconf import DictConfig
 from torch.utils.data import Dataset
 
-from src.data.crop import crop_image, hand_crop_box
+from src.data.crop import crop_image, hand_crop_box, visible_fraction
 from src.data.dexycb_io import build_index, FrameKey, load_frame, load_intrinsics, load_meta
 from src.data.splits import get_sequence_splits
 from src.utils.contact import NO_OBJECT, active_lookup, load_active_object_table
@@ -74,6 +75,7 @@ class DexYCBDataset(Dataset):
         self.mano = self._load_mano()
         self.image_size = int(config.data.image_size)
         self.crop_scale = float(config.data.get("crop_scale", 2.0))
+        self.min_visible = float(config.data.get("min_visible_fraction", 0.5))
 
         print(f"DexYCBDataset({split}): {len(self)} samples")
 
@@ -185,6 +187,8 @@ class DexYCBDataset(Dataset):
             'crop_box': Tensor[3] float32, (cx, cy, side) of the crop in full-image pixels,
             'depth': Tensor[1, H, W] float32 (mm), full frame,
             'hand_valid': Tensor[] bool, False if the frame has no annotated hand,
+            'hand_visible': Tensor[] bool, hand_valid and at least data.min_visible_fraction
+                            of the 21 joints inside the image (use it for metrics and losses),
             'is_right': Tensor[] bool, True right hand / False left hand,
             'joints_2d': Tensor[21, 2] float32, full-image pixels (-1 without hand),
             'joints_3d': Tensor[21, 3] float32, camera frame, mm (-1000 without hand),
@@ -216,8 +220,9 @@ class DexYCBDataset(Dataset):
 
         hand_valid = bool(frame_data["hand_valid"])
         side = frame_data["mano_side"]
-        box = hand_crop_box(frame_data["joints_2d"], hand_valid, frame_data["rgb"].shape[:2],
-                            self.crop_scale)
+        image_hw = frame_data["rgb"].shape[:2]
+        hand_visible = hand_valid and visible_fraction(frame_data["joints_2d"], image_hw) >= self.min_visible
+        box = hand_crop_box(frame_data["joints_2d"], hand_valid, image_hw, self.crop_scale)
         rgb = crop_image(frame_data["rgb"], box, self.image_size)
         depth = frame_data["depth"]
         joints_2d = frame_data["joints_2d"]
@@ -269,6 +274,7 @@ class DexYCBDataset(Dataset):
             "crop_box": torch.from_numpy(box).float(),
             "depth": depth_tensor,
             "hand_valid": torch.tensor(hand_valid, dtype=torch.bool),
+            "hand_visible": torch.tensor(hand_visible, dtype=torch.bool),
             "is_right": torch.tensor(side == "right", dtype=torch.bool),
             "joints_2d": joints_2d_tensor,
             "joints_3d": joints_3d_tensor,
