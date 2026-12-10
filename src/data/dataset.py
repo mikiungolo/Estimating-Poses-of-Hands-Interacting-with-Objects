@@ -2,11 +2,12 @@
 DexYCB Dataset Class for Hand-Object Interaction.
 
 Expected data structure (DexYCB subset 10%):
-- RGB images: (H, W, 3) uint8
-- Depth images: (H, W) float32 (mm)
-- MANO params: (48,) - 45 pose + 3 global orient
-- Joints 2D: (21, 2) - pixel coordinates
-- Joints 3D: (21, 3) - camera coordinates (mm)
+- RGB: hand-centred crop (src/data/crop.py), 256 x 256, the input of HaMeR
+- Depth images: (H, W) float32 (mm), full frame
+- MANO: pose (48,) = 3 global axis-angle + 45 PCA coefficients, betas (10,), trans (3,) m
+- Joints 2D: (21, 2) - pixel coordinates of the full image
+- Joints 3D: (21, 3) - camera coordinates (mm); hand mesh (778, 3) - camera coordinates (mm)
+- Frames without an annotated hand: hand_valid = False (joints 2D = -1, joints 3D = -1000)
 - Object 6D pose: rotation (3,3) or quaternion (4,), translation (3,)
 - Object class: int [0-19] (20 YCB classes)
 - Camera intrinsics: (3, 3)
@@ -27,9 +28,11 @@ import torch
 from omegaconf import DictConfig
 from torch.utils.data import Dataset
 
+from src.data.crop import crop_image, hand_crop_box
 from src.data.dexycb_io import build_index, FrameKey, load_frame, load_intrinsics, load_meta
 from src.data.splits import get_sequence_splits
 from src.utils.contact import NO_OBJECT, active_lookup, load_active_object_table
+from src.utils.mano import NUM_VERTS, dexycb_pose_to_rotmat, load_mano_params, mano_file, mano_forward_np
 
 
 class DexYCBDataset(Dataset):
@@ -67,6 +70,10 @@ class DexYCBDataset(Dataset):
         self.obj_class_mapping = self._build_obj_class_mapping()
 
         self.active_objects = self._load_active_objects()
+
+        self.mano = self._load_mano()
+        self.image_size = int(config.data.image_size)
+        self.crop_scale = float(config.data.get("crop_scale", 2.0))
 
         print(f"DexYCBDataset({split}): {len(self)} samples")
 
@@ -147,6 +154,20 @@ class DexYCBDataset(Dataset):
             )
         return active_lookup(load_active_object_table(path))
 
+    def _load_mano(self) -> dict[str, dict[str, np.ndarray]]:
+        """
+        MANO models (right and left) from config.mano_dir, used to build the ground-truth
+        hand mesh (verts_3d) and the ground-truth joint rotations (mano_rotmat).
+        """
+        mano = {side: load_mano_params(mano_file(self.config.mano_dir, side))
+                for side in ("right", "left") if mano_file(self.config.mano_dir, side).exists()}
+        if "right" not in mano:
+            raise FileNotFoundError(
+                f"MANO_RIGHT not found in {self.config.mano_dir}: "
+                "upload MANO_RIGHT.pkl / MANO_LEFT.pkl (notebook cell 1.4)"
+            )
+        return mano
+
     def _is_active_object(self, idx: int) -> bool:
         """True if the frame of all_frame_keys[idx] has an active object (hand-object contact)."""
         key = self.all_frame_keys[idx]
@@ -157,17 +178,27 @@ class DexYCBDataset(Dataset):
 
     def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
         """
-        Returns dict with:
+        Returns dict with (interface agreed for Task 2, docs/LAVORO_SVOLTO.md block 7):
         {
-            'rgb': Tensor[3, H, W] float32 [0,1],
-            'depth': Tensor[1, H, W] float32 (mm),
-            'mano_params': Tensor[48] float32,
-            'joints_2d': Tensor[21, 2] float32,
-            'joints_3d': Tensor[21, 3] float32,
-            'obj_rot': Tensor[3, 3] or Tensor[4] (quat) float32,
+            'rgb': Tensor[3, S, S] float32, ImageNet-normalized hand crop (S = data.image_size),
+                   NOT mirrored for left hands (the model does it),
+            'crop_box': Tensor[3] float32, (cx, cy, side) of the crop in full-image pixels,
+            'depth': Tensor[1, H, W] float32 (mm), full frame,
+            'hand_valid': Tensor[] bool, False if the frame has no annotated hand,
+            'is_right': Tensor[] bool, True right hand / False left hand,
+            'joints_2d': Tensor[21, 2] float32, full-image pixels (-1 without hand),
+            'joints_3d': Tensor[21, 3] float32, camera frame, mm (-1000 without hand),
+            'verts_3d': Tensor[778, 3] float32, ground-truth MANO mesh, camera frame, mm
+                        (zeros without hand),
+            'mano_pose': Tensor[48] float32, DexYCB format (3 global axis-angle + 45 PCA),
+            'mano_rotmat': Tensor[16, 3, 3] float32, the same pose as rotation matrices
+                           (HaMeR format: 0 = global_orient, 1-15 = hand_pose),
+            'mano_betas': Tensor[10] float32,
+            'mano_trans': Tensor[3] float32, meters,
+            'obj_rot': Tensor[3, 3] float32,
             'obj_trans': Tensor[3] float32,
             'obj_class': Tensor[] int64,
-            'camera_intrinsics': Tensor[3, 3] float32,
+            'camera_intrinsics': Tensor[3, 3] float32, K of this frame's camera (full image),
             'is_active': Tensor[] bool,
             'sample_idx': int,
         }
@@ -183,12 +214,17 @@ class DexYCBDataset(Dataset):
             load_depth=True,
         )
 
-        rgb = frame_data["rgb"]
+        hand_valid = bool(frame_data["hand_valid"])
+        side = frame_data["mano_side"]
+        box = hand_crop_box(frame_data["joints_2d"], hand_valid, frame_data["rgb"].shape[:2],
+                            self.crop_scale)
+        rgb = crop_image(frame_data["rgb"], box, self.image_size)
         depth = frame_data["depth"]
         joints_2d = frame_data["joints_2d"]
         joints_3d = frame_data["joints_3d"]
         mano_pose = frame_data["mano_pose"]
         mano_trans = frame_data["mano_trans"]
+        mano_betas = frame_data["mano_betas"]
         K = frame_data["K"]
         obj_poses = frame_data["obj_poses"]
         grasp_ind = frame_data["grasp_ind"]
@@ -203,7 +239,15 @@ class DexYCBDataset(Dataset):
 
         depth_tensor = torch.from_numpy(depth).unsqueeze(0).float()
 
-        mano_params = torch.from_numpy(mano_pose).float()
+        # Ground-truth hand mesh and joint rotations, with the MANO model of this hand side
+        mano = self.mano[side]
+        if hand_valid:
+            verts, _ = mano_forward_np(mano, mano_pose, mano_betas, mano_trans)
+            verts = verts * 1000.0  # meters -> mm, like joints_3d
+        else:
+            verts = np.zeros((NUM_VERTS, 3))
+        mano_rotmat = dexycb_pose_to_rotmat(mano, mano_pose)
+
         joints_2d_tensor = torch.from_numpy(joints_2d).float()
         joints_3d_tensor = torch.from_numpy(joints_3d).float()
 
@@ -222,10 +266,17 @@ class DexYCBDataset(Dataset):
 
         return {
             "rgb": rgb_transformed,
+            "crop_box": torch.from_numpy(box).float(),
             "depth": depth_tensor,
-            "mano_params": mano_params,
+            "hand_valid": torch.tensor(hand_valid, dtype=torch.bool),
+            "is_right": torch.tensor(side == "right", dtype=torch.bool),
             "joints_2d": joints_2d_tensor,
             "joints_3d": joints_3d_tensor,
+            "verts_3d": torch.from_numpy(verts).float(),
+            "mano_pose": torch.from_numpy(mano_pose).float(),
+            "mano_rotmat": torch.from_numpy(mano_rotmat).float(),
+            "mano_betas": torch.from_numpy(np.asarray(mano_betas)).float(),
+            "mano_trans": torch.from_numpy(mano_trans).float(),
             "obj_rot": obj_rot,
             "obj_trans": obj_trans,
             "obj_class": obj_class,
@@ -254,7 +305,7 @@ class DexYCBDataset(Dataset):
         return {
             "rgb": frame_data["rgb"],
             "depth": frame_data["depth"],
-            "mano_params": frame_data["mano_pose"],
+            "mano_pose": frame_data["mano_pose"],
             "mano_trans": frame_data["mano_trans"],
             "mano_betas": frame_data["mano_betas"],
             "joints_2d": frame_data["joints_2d"],

@@ -15,6 +15,7 @@ from src.utils.mano import (
     JOINT_REORDER,
     SKELETON,
     axis_angle_to_matrix_np,
+    dexycb_pose_to_rotmat,
     load_mano_params,
     mano_file,
     mano_forward_np,
@@ -91,3 +92,15 @@ def test_left_hand_is_mirrored():
     _, left = mano_forward_np(load_mano_params(_mano_path("left")), np.zeros(48), np.zeros(10))
     assert np.sign(right[4, 0] - right[0, 0]) == -np.sign(left[4, 0] - left[0, 0])
 
+
+def test_dexycb_pose_to_rotmat_decodes_pca_and_mean():
+    """Synthetic MANO parameters: identity PCA basis, known mean pose (no MANO file needed)."""
+    rng = np.random.default_rng(0)
+    params = {"hands_components": np.eye(45), "hands_mean": rng.normal(0, 0.1, 45)}
+    pose = rng.normal(0, 0.3, (2, 48))
+    R = dexycb_pose_to_rotmat(params, pose)
+    assert R.shape == (2, 16, 3, 3)
+    expected = np.concatenate([pose[:, :3], pose[:, 3:] + params["hands_mean"]], 1).reshape(2, 16, 3)
+    assert np.allclose(R, axis_angle_to_matrix_np(expected))
+    assert np.allclose(R @ np.swapaxes(R, -1, -2), np.eye(3), atol=1e-10)   # rotations
+    assert dexycb_pose_to_rotmat(params, pose[0]).shape == (16, 3, 3)

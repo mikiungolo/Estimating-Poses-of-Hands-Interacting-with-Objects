@@ -49,8 +49,9 @@ class TestDexYCBDataset:
 
         sample = dataset[0]
         assert "rgb" in sample
-        assert "mano_params" in sample
+        assert "mano_pose" in sample and "hand_valid" in sample and "verts_3d" in sample
         assert sample["rgb"].shape == (3, 256, 256)
+        assert sample["mano_rotmat"].shape == (16, 3, 3)
 
     @pytest.mark.skipif(True, reason="Requires downloaded dataset")
     def test_load_annotations(self, config):

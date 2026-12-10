@@ -158,6 +158,36 @@ def axis_angle_to_matrix_np(rotvec: np.ndarray) -> np.ndarray:
     return np.eye(3) + s * K + (1.0 - c) * (K @ K)
 
 
+def dexycb_full_pose(
+    params: dict[str, np.ndarray], pose: np.ndarray, flat_hand_mean: bool = False
+) -> np.ndarray:
+    """
+    DexYCB pose -> axis-angle rotations of the 16 MANO joints.
+
+    pose: (48,) or (B, 48) = 3 global axis-angle + 45 PCA coefficients.
+    Returns (16, 3) or (B, 16, 3): global rotation, then the 15 finger joints, with the
+    PCA coefficients decoded (hands_components) and, as in DexYCB, the mean pose added.
+    """
+    pose = np.asarray(pose, dtype=np.float64)
+    single = pose.ndim == 1
+    pose = np.atleast_2d(pose)
+    finger_pose = pose[:, 3:] @ params["hands_components"]
+    if not flat_hand_mean:
+        finger_pose = finger_pose + params["hands_mean"]
+    full = np.concatenate([pose[:, :3], finger_pose], axis=1).reshape(-1, 16, 3)
+    return full[0] if single else full
+
+
+def dexycb_pose_to_rotmat(params: dict[str, np.ndarray], pose: np.ndarray) -> np.ndarray:
+    """
+    DexYCB pose (48,) / (B, 48) -> rotation matrices (16, 3, 3) / (B, 16, 3, 3).
+
+    Same format as the MANO output of HaMeR: index 0 = global_orient, 1-15 = hand_pose.
+    `params` must be the MANO model of the same hand side (right / left).
+    """
+    return axis_angle_to_matrix_np(dexycb_full_pose(params, pose))
+
+
 def mano_forward_np(
     params: dict[str, np.ndarray],
     pose: np.ndarray,
@@ -189,10 +219,7 @@ def mano_forward_np(
     )
 
     # PCA coefficients -> 15 joint rotations (axis-angle), plus the global rotation
-    finger_pose = pose[:, 3:] @ params["hands_components"]
-    if not flat_hand_mean:
-        finger_pose = finger_pose + params["hands_mean"]
-    full_pose = np.concatenate([pose[:, :3], finger_pose], axis=1).reshape(B, 16, 3)
+    full_pose = dexycb_full_pose(params, pose, flat_hand_mean)          # (B, 16, 3)
 
     # 1. shape: template + shape blendshapes, then joint locations at rest
     v_shaped = params["v_template"] + np.einsum("vck,bk->bvc", params["shapedirs"], betas)

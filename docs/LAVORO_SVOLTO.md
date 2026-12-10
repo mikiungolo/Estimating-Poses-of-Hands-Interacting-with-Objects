@@ -30,6 +30,7 @@ Per ogni blocco trovi:
 | 4 | [Revisione del ramo task1-fra: oggetti senza posa](#4-revisione-del-ramo-task1-fra-oggetti-senza-posa) | 04/12/2026 | `task1-fra` |
 | 5 | [Parte 1 · Coppia 2: risultati sui dati veri](#5-parte-1--coppia-2-risultati-sui-dati-veri) | 04/12/2026 | `task1-fra` |
 | 6 | [Parte 1 completa in main: unione delle due coppie](#6-parte-1-completa-in-main-unione-delle-due-coppie) | 09/12/2026 | `main` |
+| 7 | [Parte 2 · passo 0 comune: batch per HaMeR](#7-parte-2--passo-0-comune-batch-per-hamer) | 10/12/2026 | `main` |
 
 ---
 
@@ -299,7 +300,47 @@ Il ramo della Coppia 1 (`task1.1`, con Dataset, EDA e split) è stato unito in `
 
 ### Da decidere per il training (Parte 3)
 - **Frame senza active object:** il Dataset li segnala con `is_active = False`. Per esempio si può escluderli dalla loss dell'oggetto, oppure dare loro un peso minore. Va deciso quando si scrive la loss e motivato nel report.
-- **Frame senza mano** (circa il 5%: 6928 frame su 7270 hanno la mano): i giunti 2D valgono −1 e quelli 3D −1000, che sono valori segnaposto. Il Dataset oggi **non** restituisce un flag per riconoscerli. Prima di scrivere la loss bisogna escluderli, altrimenti la rete impara a predire −1000. Si può aggiungere `"hand_valid"` al dizionario di `__getitem__` (il valore c'è già in `load_frame`), oppure riconoscere i −1000 nella loss.
+- **Frame senza mano** (circa il 5%: 6928 frame su 7270 hanno la mano; dal blocco 7 il batch ha `hand_valid`): i giunti 2D valgono −1 e quelli 3D −1000, che sono valori segnaposto. Il Dataset oggi **non** restituisce un flag per riconoscerli. Prima di scrivere la loss bisogna escluderli, altrimenti la rete impara a predire −1000. Si può aggiungere `"hand_valid"` al dizionario di `__getitem__` (il valore c'è già in `load_frame`), oppure riconoscere i −1000 nella loss.
+
+---
+
+## 7. Parte 2 · passo 0 comune: batch per HaMeR
+
+**Riferimento alla traccia:** *"Second Mandatory Part: Run HaMeR in DexYCB dataset"*: valutare HaMeR pre-addestrato (Tabella 1, prima riga) e allenarlo su DexYCB (seconda riga). Le due coppie lavorano in parallelo e usano lo stesso batch; il contratto completo è in `spiegazioni_progetto/Task2_Contratto_corretto.pdf`.
+
+### Perché un passo comune prima di separarsi
+Il batch della Parte 1 non bastava per HaMeR:
+- HaMeR prende in input un **ritaglio centrato sulla mano**, non l'immagine intera;
+- metriche e loss devono ignorare i **frame senza mano**;
+- le metriche sui vertici (MPVPE, RRV, PAV, AUCV) richiedono la **mesh vera**, che il batch non aveva;
+- la loss sui parametri MANO deve confrontare **rotazioni**, mentre DexYCB dà coefficienti PCA.
+
+### Modifiche (direttamente su `main`)
+| File | Modifica |
+|---|---|
+| `src/data/crop.py` (nuovo) | Ritaglio come nel codice ufficiale di HaMeR: riquadro attorno ai giunti 2D, ingrandito ×2 (`data.crop_scale`), adattato alle proporzioni 192:256 dell'input di HaMeR e reso quadrato; poi ridimensionato a 256×256 (`data.image_size`). Il modello tiene le 192 colonne centrali. Funzioni per passare da coordinate dell'immagine intera a coordinate del ritaglio e viceversa |
+| `src/utils/mano.py` | `dexycb_full_pose` e `dexycb_pose_to_rotmat`: dalla posa di DexYCB (3 + 45 PCA, con la posa media) alle 16 matrici di rotazione, nello stesso formato dell'output di HaMeR. `mano_forward_np` ora usa la stessa funzione, così non c'è codice doppio |
+| `src/data/dataset.py` | `rgb` è il ritaglio 256×256. Nuovi campi: `crop_box`, `hand_valid`, `is_right`, `verts_3d` (mesh vera in mm), `mano_pose` (prima si chiamava `mano_params`), `mano_rotmat`, `mano_betas`, `mano_trans`. Il Dataset carica i modelli MANO all'avvio e, se mancano, dà un errore chiaro |
+| `configs/config.yaml` | `data.crop_scale: 2.0` |
+| `tests/test_crop.py` (nuovo), `tests/test_mano.py`, `tests/test_dataset.py` | Test del ritaglio, della conversione in rotazioni e dei nuovi nomi |
+
+### Scelte da motivare nel report
+- **Ritaglio:** è la stessa preparazione dell'immagine usata da HaMeR, così il modello pre-addestrato vede immagini simili a quelle su cui è stato allenato. Il riquadro viene dai giunti 2D veri, non da un detector: la valutazione misura la ricostruzione della mano, non la sua localizzazione nell'immagine.
+- **Mani sinistre:** il ritaglio **non** è specchiato. Lo specchia il modello (Coppia 1), che poi ri-specchia il risultato; così fuori dal modello tutto è nel verso giusto.
+- **Frame senza mano:** restano nel Dataset (servono alla Parte 3 per l'oggetto), con `hand_valid = False` e un ritaglio centrale.
+
+### Verifica
+Mini-dataset finto con il **modello MANO vero**: una sequenza con la mano destra, una con la sinistra, una senza mano; un pallino bianco disegnato sul polso.
+- Il batch ha tutti i campi del contratto, con le forme giuste.
+- `verts_3d` coincide con la mesh MANO (in mm), ed è coerente con `joints_3d` (0.0000 mm).
+- `mano_rotmat` sono rotazioni vere e corrispondono a `mano_pose`.
+- I 21 giunti cadono dentro il ritaglio, e il pallino del polso finisce proprio sul giunto del polso nel ritaglio.
+- Senza mano: `hand_valid = False`, giunti a −1000 / −1, mesh a zero.
+- Il DataLoader funziona anche con la data augmentation.
+- Test: 28 passati, 6 saltati (quelli che richiedono il dataset vero).
+
+### Da verificare quando si integra HaMeR (Coppia 1)
+`mano_rotmat` contiene le rotazioni **complete** delle articolazioni (posa media già aggiunta). È il formato di un MANO con `flat_hand_mean=True`. Quando si integra il codice ufficiale va controllato che HaMeR usi lo stesso; altrimenti va tolta la posa media prima di confrontare.
 
 ---
 
