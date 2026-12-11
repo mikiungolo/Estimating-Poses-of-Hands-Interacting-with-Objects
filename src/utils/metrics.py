@@ -6,10 +6,21 @@ Table 1 & 2 hand metrics (all computed in mm, only on frames with hand_visible =
 - Vertex metrics (778 verts): MPVPE, RRV, PAV (PA-MPVPE), AUCV (0-50 mm, step 1 mm)
 - Object metrics (Part 3):    ADD, PD (Projection Distance)
 
-AUCJ / AUCV: area under the PCK curve of the error of EVERY joint (21 per image) / EVERY
-vertex (778 per image), in the camera frame (the errors averaged by MPJPE / MPVPE), for
-thresholds 0-50 mm. This is the definition compatible with the Baseline row of Table 2 in
-the project text (AUCJ 0.11 with MPJPE 57.6 mm; aligned errors would give about 0.8).
+Two definitions of the AUC (area under the PCK curve, thresholds 0-50 mm, value in [0, 1]):
+PCK(t) = fraction of joints (or vertices) whose error is <= t mm; the AUC averages PCK over
+the thresholds, so 1 = every point within 0 mm, 0 = every point farther than 50 mm.
+
+- AUCJ / AUCV (Table 1 of the project text, the columns we report): computed on the error of
+  EVERY joint (21 per image) / EVERY vertex (778 per image) in the camera frame, i.e. on the
+  same errors averaged by MPJPE / MPVPE, WITHOUT any alignment. A hand with the right shape
+  but placed 4 cm too far counts as 4 cm wrong. This is the only definition compatible with
+  the Baseline row of Table 2 of the project text (AUCJ 0.11 with MPJPE 57.6 mm).
+
+- AUCJ_PA / AUCV_PA (extra, NOT a column of Table 1): computed on the same per-point errors
+  AFTER the Procrustes alignment used by PAJ / PAV (position, rotation and scale removed),
+  as in the FreiHAND / HO3D protocols followed by the HaMeR paper (Pavlakos et al. 2024,
+  Sec. 5.1, Tables 1-2). Only the shape is judged, so these values are much higher. They are
+  returned only to compare our numbers with the HaMeR paper in the report.
 """
 from __future__ import annotations
 
@@ -17,9 +28,12 @@ import numpy as np
 import torch
 from scipy import integrate
 
-HAND_ERROR_KEYS = ("MPVPE", "RRV", "PAV", "MPJPE", "RRJ", "PAJ")
-HAND_DIST_KEYS = ("JOINT_DIST", "VERT_DIST")  # per-joint (n, 21) / per-vertex (n, 778) errors, mm
-HAND_METRIC_KEYS = ("MPVPE", "RRV", "PAV", "AUCV", "MPJPE", "RRJ", "PAJ", "AUCJ")
+HAND_ERROR_KEYS = ("MPVPE", "RRV", "PAV", "MPJPE", "RRJ", "PAJ")      # one value per image
+# One value per joint (n, 21) / per vertex (n, 778), in mm, for the AUCs:
+# JOINT_DIST / VERT_DIST in the camera frame, *_PA after the Procrustes alignment.
+HAND_DIST_KEYS = ("JOINT_DIST", "VERT_DIST", "JOINT_DIST_PA", "VERT_DIST_PA")
+HAND_METRIC_KEYS = ("MPVPE", "RRV", "PAV", "AUCV", "MPJPE", "RRJ", "PAJ", "AUCJ")  # Table 1
+PAPER_AUC_KEYS = ("AUCJ_PA", "AUCV_PA")   # HaMeR-paper style AUCs (text of the report only)
 
 
 def _ensure_batch(pred: torch.Tensor, gt: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -197,8 +211,10 @@ def compute_auc(
 def hand_errors(pred: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """
     Per-sample hand errors (only frames with batch['hand_visible'] == True) for
-    MPJPE, RRJ, PAJ, MPVPE, RRV, PAV, plus the error of every joint (JOINT_DIST, (n, 21))
-    and of every vertex (VERT_DIST, (n, 778)) used by AUCJ / AUCV.
+    MPJPE, RRJ, PAJ, MPVPE, RRV, PAV, plus the error of every joint (n, 21) and of every
+    vertex (n, 778) used by the AUCs: in the camera frame (JOINT_DIST / VERT_DIST -> AUCJ /
+    AUCV) and after the Procrustes alignment (JOINT_DIST_PA / VERT_DIST_PA -> AUCJ_PA /
+    AUCV_PA, see the module docstring).
 
     Expects Contract 1 (batch: joints_3d, verts_3d, hand_visible) and
     Contract 2 (pred: joints_3d, vertices), all 3D coordinates in mm.
@@ -206,8 +222,10 @@ def hand_errors(pred: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]) -
     mask = batch["hand_visible"].to(dtype=torch.bool, device=pred["joints_3d"].device)
     if not mask.any():
         empty = {k: torch.empty(0, dtype=torch.float32) for k in HAND_ERROR_KEYS}
-        empty["JOINT_DIST"] = torch.empty(0, pred["joints_3d"].shape[-2], dtype=torch.float32)
-        empty["VERT_DIST"] = torch.empty(0, pred["vertices"].shape[-2], dtype=torch.float32)
+        for k in ("JOINT_DIST", "JOINT_DIST_PA"):
+            empty[k] = torch.empty(0, pred["joints_3d"].shape[-2], dtype=torch.float32)
+        for k in ("VERT_DIST", "VERT_DIST_PA"):
+            empty[k] = torch.empty(0, pred["vertices"].shape[-2], dtype=torch.float32)
         return empty
 
     pred_j = pred["joints_3d"][mask].detach().float()
@@ -215,30 +233,40 @@ def hand_errors(pred: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]) -
     pred_v = pred["vertices"][mask].detach().float()
     gt_v = batch["verts_3d"].to(pred_v.device)[mask].detach().float()
 
+    # Error of every single joint / vertex: in the camera frame (MPJPE, MPVPE, AUCJ, AUCV) and
+    # after the Procrustes alignment of each image (PAJ, PAV, AUCJ_PA, AUCV_PA).
+    joint_dist = torch.linalg.norm(pred_j - gt_j, dim=-1)                          # (n, 21)
+    vert_dist = torch.linalg.norm(pred_v - gt_v, dim=-1)                           # (n, 778)
+    joint_dist_pa = torch.linalg.norm(procrustes_align(pred_j, gt_j) - gt_j, dim=-1)
+    vert_dist_pa = torch.linalg.norm(procrustes_align(pred_v, gt_v) - gt_v, dim=-1)
+
     return {
-        "MPVPE": per_sample_mpvpe(pred_v, gt_v).cpu(),
+        "MPVPE": vert_dist.mean(dim=-1).cpu(),
         "RRV": per_sample_rrv(pred_v, gt_v, pred_j[:, 0, :], gt_j[:, 0, :]).cpu(),
-        "PAV": per_sample_pav(pred_v, gt_v).cpu(),
-        "MPJPE": per_sample_mpjpe(pred_j, gt_j).cpu(),
+        "PAV": vert_dist_pa.mean(dim=-1).cpu(),
+        "MPJPE": joint_dist.mean(dim=-1).cpu(),
         "RRJ": per_sample_rrj(pred_j, gt_j).cpu(),
-        "PAJ": per_sample_paj(pred_j, gt_j).cpu(),
-        "JOINT_DIST": torch.linalg.norm(pred_j - gt_j, dim=-1).cpu(),
-        "VERT_DIST": torch.linalg.norm(pred_v - gt_v, dim=-1).cpu(),
+        "PAJ": joint_dist_pa.mean(dim=-1).cpu(),
+        "JOINT_DIST": joint_dist.cpu(),
+        "VERT_DIST": vert_dist.cpu(),
+        "JOINT_DIST_PA": joint_dist_pa.cpu(),
+        "VERT_DIST_PA": vert_dist_pa.cpu(),
     }
 
 
 def summarize(errors: list[dict[str, torch.Tensor]]) -> dict[str, float]:
     """
-    Aggregate per-sample error dicts across all batches into the 8 Table 1 columns:
-    MPVPE, RRV, PAV, AUCV, MPJPE, RRJ, PAJ, AUCJ.
+    Aggregate per-sample error dicts across all batches into the 8 Table 1 columns
+    (MPVPE, RRV, PAV, AUCV, MPJPE, RRJ, PAJ, AUCJ) plus the HaMeR-paper style AUCs
+    (AUCJ_PA, AUCV_PA), which are NOT Table 1 columns (see the module docstring).
     """
     if not errors:
-        return {k: float("nan") for k in HAND_METRIC_KEYS}
+        return {k: float("nan") for k in HAND_METRIC_KEYS + PAPER_AUC_KEYS}
 
     merged = {k: torch.cat([e[k].reshape(-1) for e in errors], dim=0)
               for k in HAND_ERROR_KEYS + HAND_DIST_KEYS}
     if merged["MPJPE"].numel() == 0:
-        return {k: float("nan") for k in HAND_METRIC_KEYS}
+        return {k: float("nan") for k in HAND_METRIC_KEYS + PAPER_AUC_KEYS}
 
     return {
         "MPVPE": float(merged["MPVPE"].mean().item()),
@@ -249,6 +277,9 @@ def summarize(errors: list[dict[str, torch.Tensor]]) -> dict[str, float]:
         "RRJ": float(merged["RRJ"].mean().item()),
         "PAJ": float(merged["PAJ"].mean().item()),
         "AUCJ": compute_auc(merged["JOINT_DIST"], max_threshold=50.0, step=1.0),
+        # extra, for the comparison with the HaMeR paper only (errors after alignment)
+        "AUCJ_PA": compute_auc(merged["JOINT_DIST_PA"], max_threshold=50.0, step=1.0),
+        "AUCV_PA": compute_auc(merged["VERT_DIST_PA"], max_threshold=50.0, step=1.0),
     }
 
 
@@ -261,8 +292,9 @@ def evaluate_hand_metrics(
     """
     Full hand evaluation over a split (notebook cells 3.3 and 4.2).
 
-    Returns the 8 Table 1 columns plus n_evaluated (frames with hand_visible) and
-    n_excluded (frames without a visible hand), to be reported with the results.
+    Returns the 8 Table 1 columns, the HaMeR-paper style AUCs (AUCJ_PA, AUCV_PA: not Table 1
+    columns), n_evaluated (frames with hand_visible) and n_excluded (frames without a visible
+    hand), to be reported with the results.
     """
     model.eval()
     all_errors: list[dict[str, torch.Tensor]] = []

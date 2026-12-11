@@ -10,6 +10,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from src.utils.metrics import (
     HAND_METRIC_KEYS,
+    PAPER_AUC_KEYS,
     compute_auc,
     compute_mpjpe,
     compute_mpvpe,
@@ -118,7 +119,7 @@ class TestContract3Pipeline:
         assert errs["JOINT_DIST"].shape == (2, 21) and errs["VERT_DIST"].shape == (2, 778)
 
         summary = summarize([errs])
-        assert set(summary.keys()) == set(HAND_METRIC_KEYS)
+        assert set(summary.keys()) == set(HAND_METRIC_KEYS) | set(PAPER_AUC_KEYS)
         assert summary["MPJPE"] == pytest.approx(0.0, abs=1e-5)
         assert summary["MPVPE"] == pytest.approx(0.0, abs=1e-5)
         assert summary["AUCJ"] == pytest.approx(1.0)
@@ -162,7 +163,7 @@ class TestContract3Pipeline:
         loader = DataLoader(_DummyDataset(), batch_size=2)
         metrics = evaluate_hand_metrics(_PerfectMockModel(), loader, device="cpu")
 
-        assert set(metrics.keys()) == set(HAND_METRIC_KEYS) | {"n_evaluated", "n_excluded"}
+        assert set(metrics.keys()) == set(HAND_METRIC_KEYS) | set(PAPER_AUC_KEYS) | {"n_evaluated", "n_excluded"}
         assert (metrics["n_evaluated"], metrics["n_excluded"]) == (3, 3)
         assert metrics["MPJPE"] == pytest.approx(10.0, abs=1e-4)
         assert metrics["MPVPE"] == pytest.approx(10.0, abs=1e-4)
@@ -174,6 +175,21 @@ class TestContract3Pipeline:
         # (tolerance: float32 distances can be 10.000001 mm, just above the 10 mm threshold)
         assert metrics["AUCJ"] == pytest.approx(0.81, abs=2e-3)
         assert metrics["AUCV"] == pytest.approx(0.81, abs=2e-3)
+
+    def test_table_auc_vs_paper_auc(self):
+        """Right shape, 40 mm too far: the Table 1 AUC (camera frame) punishes the position,
+        the HaMeR-paper AUC (after Procrustes) only looks at the shape -> 1.0."""
+        torch.manual_seed(4)
+        gt_j, gt_v = torch.randn(3, 21, 3) * 30.0, torch.randn(3, 778, 3) * 30.0
+        shift = torch.tensor([0.0, 0.0, 40.0])
+        batch = {"joints_3d": gt_j, "verts_3d": gt_v, "hand_visible": torch.ones(3, dtype=torch.bool)}
+        summary = summarize([hand_errors({"joints_3d": gt_j + shift, "vertices": gt_v + shift}, batch)])
+        # every point 40 mm off: PCK = 1 only from 40 mm -> AUC = 10.5 / 50
+        assert summary["AUCJ"] == pytest.approx(0.21, abs=2e-3)
+        assert summary["AUCV"] == pytest.approx(0.21, abs=2e-3)
+        # aligned errors are ~1e-5 mm, not exactly 0: only the 0 mm threshold can miss them
+        assert summary["AUCJ_PA"] > 0.98
+        assert summary["AUCV_PA"] > 0.98
 
     def test_auc_uses_every_joint_not_the_image_mean(self):
         """Half of the joints exact, half 100 mm off: the image mean (50 mm) would give AUC

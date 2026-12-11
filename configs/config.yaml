@@ -68,13 +68,19 @@ data:
     blur_sigma: [0.1, 2.0]
 
 # === MODEL: HaMeR ===
-# NOTE: to be replaced by the official pretrained HaMeR (github.com/geopavlakos/hamer)
+# Official pretrained HaMeR (Task 2): installed by scripts/setup_hamer.py, used through
+# src/models/hamer/official.py (PretrainedHaMeR). backbone ... num_vertices: placeholder
+# model of src/models/hamer/model.py, still used by the HOI model skeleton (Part 3).
 hamer:
   backbone: "vit_base_patch16_224"
   mano_params: 48
   num_joints: 21
   num_vertices: 778
-  pretrained_path: "${checkpoint_dir}/hamer_pretrained/hamer.ckpt"
+  code_dir: "/content/hamer"                                          # official code (Colab local disk)
+  repo_url: "https://github.com/geopavlakos/hamer.git"
+  weights_url: "https://www.cs.utexas.edu/~pavlakos/hamer/data/hamer_demo_data.tar.gz"
+  weights_archive: "${checkpoint_dir}/hamer_pretrained/hamer_demo_data.tar.gz"   # ~6 GB, your Drive
+  pretrained_path: "${hamer.code_dir}/_DATA/hamer_ckpts/checkpoints/hamer.ckpt"
 
 # === MODEL: HOI ===
 hoi:

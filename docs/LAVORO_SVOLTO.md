@@ -32,6 +32,7 @@ Per ogni blocco trovi:
 | 6 | [Parte 1 completa in main: unione delle due coppie](#6-parte-1-completa-in-main-unione-delle-due-coppie) | 09/12/2026 | `main` |
 | 7 | [Parte 2 · passo 0 comune: batch per HaMeR](#7-parte-2--passo-0-comune-batch-per-hamer) | 10/12/2026 | `main` |
 | 8 | [Parte 2 · Coppia 1: metriche della Tabella 1](#8-parte-2--coppia-1-metriche-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
+| 9 | [Parte 2 · Coppia 1: HaMeR pre-addestrato, prima riga della Tabella 1](#9-parte-2--coppia-1-hamer-pre-addestrato-prima-riga-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
 
 ---
 
@@ -380,11 +381,77 @@ La traccia dice "AUC 0–50 mm" senza specificare su quali errori. I suoi valori
 
 Solo la terza è compatibile con 0.11 (AUCJ) e 0.17 (AUCV). Usare la stessa definizione rende i nostri numeri confrontabili con quelli della traccia. Va scritto nel report.
 
+### Due AUC: quella della traccia (in tabella) e quella del paper (solo nel testo)
+**Cos'è l'AUC.** Per ogni soglia t da 0 a 50 mm si conta la percentuale di giunti (o vertici) con errore ≤ t: è la curva PCK. L'AUC è l'area sotto questa curva, divisa per 50: vale 1 se tutti i punti hanno errore 0 e vale 0 se tutti sbagliano di più di 50 mm.
+
+**Il punto è su quale errore si calcola:**
+
+| | AUCJ / AUCV (**traccia**, colonne della Tabella 1) | AUCJ_PA / AUCV_PA (**paper di HaMeR**, extra) |
+|---|---|---|
+| Errore usato | quello nella camera, **senza allineamento** (lo stesso di MPJPE / MPVPE) | quello **dopo l'allineamento di Procrustes** (lo stesso di PAJ / PAV) |
+| Cosa giudica | forma **e** posizione della mano | **solo la forma** (posizione, rotazione e scala tolte) |
+| Esempio: mano perfetta ma 4 cm troppo lontana | ogni punto sbaglia di 40 mm → AUC 0.21 | errore 0 → AUC 1 |
+| Da dove viene | valori della riga Baseline della traccia (vedi sopra) | protocolli FreiHAND / HO3D usati nel paper di HaMeR (Ref9, sez. 5.1, Tabelle 1 e 2), dove l'AUC sta insieme alle PA-MPJPE |
+
+**Cosa si mette dove:**
+- nella **Tabella 1** vanno solo le 8 colonne della traccia, con l'AUC senza allineamento. La seconda riga (HaMeR allenato, Coppia 2) va calcolata nello stesso modo;
+- `AUCJ_PA` / `AUCV_PA` non sono colonne della tabella: servono solo per una frase nel report, per spiegare perché le nostre AUC sono più basse di quelle pubblicate da HaMeR. È solo una differenza di definizione, non un risultato peggiore.
+
+`evaluate_hand_metrics` restituisce entrambe; la cella 3.3 stampa la riga della tabella e, separate, le AUC "come il paper". Un test controlla l'esempio della mano spostata di 4 cm: AUC della tabella 0.21, AUC del paper circa 1.
+
 ### Verifica
 30 test passati e 8 saltati (quelli che richiedono il dataset vero o il modello). I test usano dati sintetici con risultato noto: traslazione nota → RRJ = RRV = 0; scala + rotazione + traslazione → PAJ = PAV = 0; frame non visibili ignorati; AUC calcolata sui singoli giunti.
 
 ### Cosa manca alla Coppia 1
-L'integrazione di HaMeR ufficiale (`src/models/hamer/`) e le celle 3.1–3.3: valutazione sul test e prima riga della Tabella 1.
+L'integrazione di HaMeR ufficiale e la prima riga della Tabella 1: vedi blocco 9.
+
+---
+
+## 9. Parte 2 · Coppia 1: HaMeR pre-addestrato, prima riga della Tabella 1
+
+**Riferimento alla traccia:** *"initial experiments focus on using the pre-trained HaMeR model directly to predict hand poses on the new dataset and evaluate the corresponding 3D hand position metrics"*, prima riga della Tabella 1 ("HaMeR-pretrained").
+
+### Cosa è stato fatto
+| File | Contenuto |
+|---|---|
+| `scripts/setup_hamer.py` (nuovo) | Installa il **codice ufficiale** di HaMeR (github.com/geopavlakos/hamer) e solo le librerie che servono al modello (niente detector, niente demo). Scarica i **pesi ufficiali** (`hamer_demo_data.tar.gz`, 6 GB) **una sola volta** nel proprio Drive (`checkpoints/hamer_pretrained`) e li estrae a ogni sessione. Crea una copia di `MANO_RIGHT.pkl` leggibile senza chumpy (stessa tecnica della Parte 1) |
+| `src/models/hamer/official.py` (nuovo) | `PretrainedHaMeR`: prende il batch del Dataset e restituisce il dizionario del contratto (giunti, vertici, giunti 2D, traslazione, parametri MANO), nel sistema camera di DexYCB e in mm |
+| `configs/config.yaml` | Sezione `hamer`: dove mettere codice e pesi, URL ufficiali |
+| `main.ipynb`, celle 3.1–3.3 | 3.1 installazione e caricamento del modello; 3.2 **split di test**; 3.3 valutazione con `evaluate_hand_metrics`, stampa della riga e salvataggio in `outputs/table1_hamer_pretrained.json` |
+| `tests/test_hamer_official.py` (nuovo) | Test delle conversioni (camera, specchiamento), senza bisogno dei pesi |
+
+### Le tre "traduzioni" tra HaMeR e DexYCB
+1. **Ingresso:** il ritaglio 256×256 del Dataset (blocco 7), con la stessa normalizzazione di HaMeR (ImageNet). HaMeR tiene da solo le 192 colonne centrali (256×192).
+2. **Mani sinistre** (metà del dataset): HaMeR ricostruisce solo mani destre. Il ritaglio della sinistra viene specchiato prima della rete, e il risultato viene ri-specchiato: x → −x per punti e vertici, M·R·M per le rotazioni (M = specchio sull'asse x). È lo stesso procedimento della demo ufficiale.
+3. **Camera:** HaMeR dice dov'è la mano rispetto al ritaglio, con una telecamera fittizia (focale 5000 pixel per un ritaglio di 256). `crop_cam_to_camera` porta la mano nella camera vera di DexYCB: profondità `tz = 2·fx / (b·s)` (b = lato del ritaglio in pixel, s = scala predetta), poi spostamento del centro del ritaglio nella sua posizione nell'immagine. È la formula `cam_crop_to_full` della demo ufficiale, ma con i parametri veri K invece di una focale approssimata.
+
+**Giunti:** si usano i 21 giunti che HaMeR restituisce, nello stesso ordine di DexYCB. Le punte delle dita di HaMeR sono vertici MANO leggermente diversi da quelli di DexYCB (744/320/443/554/671 invece di 745/317/444/556/673). Nella prova su 8 immagini la PAJ era 3.2 mm con i giunti di HaMeR e 4.1 mm ricalcolandoli con le punte di DexYCB: abbiamo tenuto l'uscita originale del modello.
+
+### Verifica
+- **Test**: 34 passati (metriche, conversioni, Dataset). Sulle conversioni:
+  - la mano messa nella camera vera cade sullo stesso pixel e ha la stessa grandezza che ha nel ritaglio di HaMeR (differenza verticale massima 0.01 pixel, dovuta a fx ≠ fy dello 0.05%);
+  - lo specchiamento di punti e rotazioni è coerente, le rotazioni restano rotazioni, e specchiare due volte riporta all'originale.
+- **Prova sui dati veri** (8 immagini del test, 4 mani destre e 4 sinistre, figura `outputs/hamer_spike.png`): i giunti predetti cadono sulla mano. Mani sinistre e destre hanno errori simili (MPJPE 63 e 56 mm, PAJ 4.3 e 4.0 mm): se lo specchiamento fosse sbagliato, le sinistre avrebbero errori enormi.
+- **Posa media MANO:** HaMeR (smplx, `MANOLayer` con matrici di rotazione) usa le rotazioni complete, senza aggiungere la posa media. È lo stesso formato di `mano_rotmat` del Dataset (blocco 7): la Coppia 2 può confrontarli direttamente nella loss.
+
+### Risultato: prima riga della Tabella 1
+Split di test (10 sequenze, 5.824 frame): **5.301 valutati**, **523 esclusi** (9.0%) perché la mano non è visibile (`hand_visible`). Valori in mm, AUC tra 0 e 1. Tempo: circa 9 minuti su una T4.
+
+| Model | MPVPE | RRV | PAV | AUCV | MPJPE | RRJ | PAJ | AUCJ |
+|---|---|---|---|---|---|---|---|---|
+| HaMeR-pretrained | 38.39 | 5.48 | 3.48 | 0.373 | 38.49 | 5.65 | 3.53 | 0.372 |
+
+Fuori dalla tabella, l'AUC calcolata come nel paper di HaMeR (errori dopo l'allineamento, blocco 8) vale **AUCJ_PA = 0.929** e **AUCV_PA = 0.930**: è questo il numero da confrontare con le AUC pubblicate nel paper.
+
+### Come leggere i numeri (per il report)
+- **La forma della mano è quasi perfetta** (PAJ/PAV circa 3.5 mm, RRJ/RRV circa 5.5 mm). **L'errore viene quasi tutto dalla posizione assoluta** (MPJPE/MPVPE circa 38 mm), cioè dalla **profondità**: da una sola immagine la distanza della mano dalla camera è ambigua. Per questo le AUC della tabella, calcolate sugli errori assoluti, sono basse (circa 0.37), mentre con la definizione del paper, che guarda solo la forma, salgono a circa 0.93.
+- **Attenzione nel confronto: HaMeR è stato allenato anche su DexYCB.** Il paper (sezione 3.5, "Training data") cita esplicitamente DexYCB tra i 10 dataset di allenamento, e il codice ufficiale lo usa (`DEX-TRAIN`, circa 407.000 esempi). Il modello "pre-addestrato" quindi non vede DexYCB per la prima volta, e alcune immagini del nostro test potrebbero essere state viste durante il suo allenamento. Va scritto nel report, perché spiega gli errori di forma molto bassi e va tenuto presente nel confronto con la seconda riga (HaMeR allenato da noi, Coppia 2).
+- Rispetto alla riga Baseline della Tabella 2 della traccia (MPJPE 57.6, PAJ 11.0), HaMeR pre-addestrato è migliore sulla mano. La traccia non descrive la Baseline; presumibilmente è un modello come quello della Parte 3 (backbone congelato e teste MLP), quindi più semplice di HaMeR completo.
+
+### Da sapere per chi usa il modello
+- La prima volta `setup_hamer.py` scarica 6 GB nel proprio Drive (circa 1 minuto su Colab); poi solo estrazione.
+- `PretrainedHaMeR` non blocca i gradienti: la Coppia 2 può usarlo come punto di partenza per il fine-tuning (`model.hamer` è il modello ufficiale).
+- Il vecchio segnaposto `src/models/hamer/model.py` (`HaMeR`) resta, perché lo usa ancora lo scheletro del modello HOI della Parte 3.
 
 ---
 
