@@ -5,6 +5,11 @@ Table 1 & 2 hand metrics (all computed in mm, only on frames with hand_visible =
 - Joint metrics (21 joints):  MPJPE, RRJ, PAJ (PA-MPJPE), AUCJ (0-50 mm, step 1 mm)
 - Vertex metrics (778 verts): MPVPE, RRV, PAV (PA-MPVPE), AUCV (0-50 mm, step 1 mm)
 - Object metrics (Part 3):    ADD, PD (Projection Distance)
+
+AUCJ / AUCV: area under the PCK curve of the error of EVERY joint (21 per image) / EVERY
+vertex (778 per image), in the camera frame (the errors averaged by MPJPE / MPVPE), for
+thresholds 0-50 mm. This is the definition compatible with the Baseline row of Table 2 in
+the project text (AUCJ 0.11 with MPJPE 57.6 mm; aligned errors would give about 0.8).
 """
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ import torch
 from scipy import integrate
 
 HAND_ERROR_KEYS = ("MPVPE", "RRV", "PAV", "MPJPE", "RRJ", "PAJ")
+HAND_DIST_KEYS = ("JOINT_DIST", "VERT_DIST")  # per-joint (n, 21) / per-vertex (n, 778) errors, mm
 HAND_METRIC_KEYS = ("MPVPE", "RRV", "PAV", "AUCV", "MPJPE", "RRJ", "PAJ", "AUCJ")
 
 
@@ -191,15 +197,18 @@ def compute_auc(
 def hand_errors(pred: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """
     Per-sample hand errors (only frames with batch['hand_visible'] == True) for
-    MPJPE, RRJ, PAJ, MPVPE, RRV, PAV.
+    MPJPE, RRJ, PAJ, MPVPE, RRV, PAV, plus the error of every joint (JOINT_DIST, (n, 21))
+    and of every vertex (VERT_DIST, (n, 778)) used by AUCJ / AUCV.
 
     Expects Contract 1 (batch: joints_3d, verts_3d, hand_visible) and
     Contract 2 (pred: joints_3d, vertices), all 3D coordinates in mm.
     """
     mask = batch["hand_visible"].to(dtype=torch.bool, device=pred["joints_3d"].device)
     if not mask.any():
-        empty = torch.empty(0, dtype=torch.float32)
-        return {k: empty.clone() for k in HAND_ERROR_KEYS}
+        empty = {k: torch.empty(0, dtype=torch.float32) for k in HAND_ERROR_KEYS}
+        empty["JOINT_DIST"] = torch.empty(0, pred["joints_3d"].shape[-2], dtype=torch.float32)
+        empty["VERT_DIST"] = torch.empty(0, pred["vertices"].shape[-2], dtype=torch.float32)
+        return empty
 
     pred_j = pred["joints_3d"][mask].detach().float()
     gt_j = batch["joints_3d"].to(pred_j.device)[mask].detach().float()
@@ -213,6 +222,8 @@ def hand_errors(pred: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]) -
         "MPJPE": per_sample_mpjpe(pred_j, gt_j).cpu(),
         "RRJ": per_sample_rrj(pred_j, gt_j).cpu(),
         "PAJ": per_sample_paj(pred_j, gt_j).cpu(),
+        "JOINT_DIST": torch.linalg.norm(pred_j - gt_j, dim=-1).cpu(),
+        "VERT_DIST": torch.linalg.norm(pred_v - gt_v, dim=-1).cpu(),
     }
 
 
@@ -224,7 +235,8 @@ def summarize(errors: list[dict[str, torch.Tensor]]) -> dict[str, float]:
     if not errors:
         return {k: float("nan") for k in HAND_METRIC_KEYS}
 
-    merged = {k: torch.cat([e[k].reshape(-1) for e in errors], dim=0) for k in HAND_ERROR_KEYS}
+    merged = {k: torch.cat([e[k].reshape(-1) for e in errors], dim=0)
+              for k in HAND_ERROR_KEYS + HAND_DIST_KEYS}
     if merged["MPJPE"].numel() == 0:
         return {k: float("nan") for k in HAND_METRIC_KEYS}
 
@@ -232,11 +244,11 @@ def summarize(errors: list[dict[str, torch.Tensor]]) -> dict[str, float]:
         "MPVPE": float(merged["MPVPE"].mean().item()),
         "RRV": float(merged["RRV"].mean().item()),
         "PAV": float(merged["PAV"].mean().item()),
-        "AUCV": compute_auc(merged["PAV"], max_threshold=50.0, step=1.0),
+        "AUCV": compute_auc(merged["VERT_DIST"], max_threshold=50.0, step=1.0),
         "MPJPE": float(merged["MPJPE"].mean().item()),
         "RRJ": float(merged["RRJ"].mean().item()),
         "PAJ": float(merged["PAJ"].mean().item()),
-        "AUCJ": compute_auc(merged["PAJ"], max_threshold=50.0, step=1.0),
+        "AUCJ": compute_auc(merged["JOINT_DIST"], max_threshold=50.0, step=1.0),
     }
 
 
@@ -246,9 +258,15 @@ def evaluate_hand_metrics(
     loader: torch.utils.data.DataLoader,
     device: str | torch.device,
 ) -> dict[str, float]:
-    """Full hand evaluation over a split (notebook cells 3.3 and 4.2)."""
+    """
+    Full hand evaluation over a split (notebook cells 3.3 and 4.2).
+
+    Returns the 8 Table 1 columns plus n_evaluated (frames with hand_visible) and
+    n_excluded (frames without a visible hand), to be reported with the results.
+    """
     model.eval()
     all_errors: list[dict[str, torch.Tensor]] = []
+    n_evaluated = n_excluded = 0
 
     for batch in loader:
         batch_dev = {
@@ -257,8 +275,11 @@ def evaluate_hand_metrics(
         }
         pred = model(batch_dev)
         all_errors.append(hand_errors(pred, batch_dev))
+        n_visible = int(batch["hand_visible"].sum())
+        n_evaluated += n_visible
+        n_excluded += len(batch["hand_visible"]) - n_visible
 
-    return summarize(all_errors)
+    return {**summarize(all_errors), "n_evaluated": n_evaluated, "n_excluded": n_excluded}
 
 
 def compute_add(

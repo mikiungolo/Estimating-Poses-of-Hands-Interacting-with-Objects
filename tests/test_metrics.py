@@ -114,7 +114,8 @@ class TestContract3Pipeline:
         pred = {"joints_3d": pred_j, "vertices": pred_v}
 
         errs = hand_errors(pred, batch)
-        assert all(v.shape == (2,) for v in errs.values())
+        assert all(errs[k].shape == (2,) for k in ("MPVPE", "RRV", "PAV", "MPJPE", "RRJ", "PAJ"))
+        assert errs["JOINT_DIST"].shape == (2, 21) and errs["VERT_DIST"].shape == (2, 778)
 
         summary = summarize([errs])
         assert set(summary.keys()) == set(HAND_METRIC_KEYS)
@@ -161,12 +162,27 @@ class TestContract3Pipeline:
         loader = DataLoader(_DummyDataset(), batch_size=2)
         metrics = evaluate_hand_metrics(_PerfectMockModel(), loader, device="cpu")
 
-        assert set(metrics.keys()) == set(HAND_METRIC_KEYS)
+        assert set(metrics.keys()) == set(HAND_METRIC_KEYS) | {"n_evaluated", "n_excluded"}
+        assert (metrics["n_evaluated"], metrics["n_excluded"]) == (3, 3)
         assert metrics["MPJPE"] == pytest.approx(10.0, abs=1e-4)
         assert metrics["MPVPE"] == pytest.approx(10.0, abs=1e-4)
         assert metrics["RRJ"] == pytest.approx(0.0, abs=1e-5)
         assert metrics["RRV"] == pytest.approx(0.0, abs=1e-5)
         assert metrics["PAJ"] == pytest.approx(0.0, abs=1e-4)
         assert metrics["PAV"] == pytest.approx(0.0, abs=1e-4)
-        assert metrics["AUCJ"] == pytest.approx(0.99, abs=1e-6)
-        assert metrics["AUCV"] == pytest.approx(0.99, abs=1e-6)
+        # every joint / vertex is 10 mm off: PCK = 0 below 10 mm, 1 from 10 mm -> AUC = 40.5 / 50
+        # (tolerance: float32 distances can be 10.000001 mm, just above the 10 mm threshold)
+        assert metrics["AUCJ"] == pytest.approx(0.81, abs=2e-3)
+        assert metrics["AUCV"] == pytest.approx(0.81, abs=2e-3)
+
+    def test_auc_uses_every_joint_not_the_image_mean(self):
+        """Half of the joints exact, half 100 mm off: the image mean (50 mm) would give AUC
+        about 0, the single joints give PCK = 0.5 at every threshold -> AUC = 0.5."""
+        gt = torch.zeros(4, 21, 3)
+        pred = gt.clone()
+        pred[:, ::2, 0] += 100.0                         # 11 of 21 joints off by 100 mm
+        gt_v = torch.zeros(4, 778, 3)
+        batch = {"joints_3d": gt, "verts_3d": gt_v, "hand_visible": torch.ones(4, dtype=torch.bool)}
+        summary = summarize([hand_errors({"joints_3d": pred, "vertices": gt_v.clone()}, batch)])
+        assert summary["AUCJ"] == pytest.approx(10 / 21, abs=1e-6)   # 10 of 21 joints exact
+        assert summary["AUCV"] == pytest.approx(1.0)

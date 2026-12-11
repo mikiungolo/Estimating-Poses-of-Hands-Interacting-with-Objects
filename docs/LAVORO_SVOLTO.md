@@ -31,6 +31,7 @@ Per ogni blocco trovi:
 | 5 | [Parte 1 · Coppia 2: risultati sui dati veri](#5-parte-1--coppia-2-risultati-sui-dati-veri) | 04/12/2026 | `task1-fra` |
 | 6 | [Parte 1 completa in main: unione delle due coppie](#6-parte-1-completa-in-main-unione-delle-due-coppie) | 09/12/2026 | `main` |
 | 7 | [Parte 2 · passo 0 comune: batch per HaMeR](#7-parte-2--passo-0-comune-batch-per-hamer) | 10/12/2026 | `main` |
+| 8 | [Parte 2 · Coppia 1: metriche della Tabella 1](#8-parte-2--coppia-1-metriche-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
 
 ---
 
@@ -343,6 +344,47 @@ Mini-dataset finto con il **modello MANO vero**: una sequenza con la mano destra
 
 ### Da verificare quando si integra HaMeR (Coppia 1)
 `mano_rotmat` contiene le rotazioni **complete** delle articolazioni (posa media già aggiunta). È il formato di un MANO con `flat_hand_mean=True`. Quando si integra il codice ufficiale va controllato che HaMeR usi lo stesso; altrimenti va tolta la posa media prima di confrontare.
+
+---
+
+## 8. Parte 2 · Coppia 1: metriche della Tabella 1
+
+**Riferimento alla traccia:** *"implement and evaluate MPJPE, RRJ, PAJ (PA-MPJPE), and AUCJ across all 21 hand joints"* e *"MPVPE, RRV, PAV, and AUCV"* sui 778 vertici MANO (sezione Metrics); la Tabella 1 della Parte 2 usa le stesse 8 colonne.
+
+### Da dove parte
+Il codice delle metriche è stato scritto dall'altro componente della coppia (branch `task2---coppia1`). È stato controllato ed è corretto: MPJPE, MPVPE, RRJ, RRV, PAJ, PAV; Procrustes confrontato con un'implementazione di riferimento (Umeyama) su 200 casi con rumore, differenza massima 0.00001 mm; nessuna riflessione permessa (una mano specchiata non risulta allineata); filtro `hand_visible`. Su questo branch (`task2--coppia1-gaffo`) ci sono solo le correzioni elencate sotto.
+
+### Le 8 colonne (solo frame con `hand_visible`)
+| Colonna | Cosa misura |
+|---|---|
+| MPJPE / MPVPE | distanza media tra giunti / vertici predetti e veri, nel sistema camera (posizione assoluta) |
+| RRJ / RRV | come sopra dopo aver tolto a predizione e verità la posizione del polso (giunto 0): misura la forma, non dove si trova la mano |
+| PAJ / PAV | come sopra dopo l'allineamento di Procrustes (scala, rotazione e traslazione migliori per ogni immagine) |
+| AUCJ / AUCV | area sotto la curva PCK da 0 a 50 mm (passo 1 mm) dell'errore di **ogni giunto** / **ogni vertice**, nel sistema camera; valore tra 0 e 1 |
+
+### Correzioni
+| File | Modifica |
+|---|---|
+| `src/utils/metrics.py` | **AUCJ e AUCV** calcolate sull'errore di ogni singolo giunto (21 per immagine) e di ogni vertice (778 per immagine), senza allineamento. Prima erano calcolate sulla media per immagine dopo Procrustes, come scritto (per errore) nella prima versione del contratto |
+| `src/utils/metrics.py` | `evaluate_hand_metrics` restituisce anche `n_evaluated` e `n_excluded`: quanti frame sono stati valutati e quanti esclusi perché la mano non è visibile |
+| `tests/test_metrics.py` | Valore atteso dell'AUC aggiornato (errore costante di 10 mm → AUC 0.81) e due controlli nuovi: l'AUC usa i singoli giunti e non la media per immagine; i conteggi dei frame |
+
+### Perché l'AUC sugli errori assoluti dei singoli giunti
+La traccia dice "AUC 0–50 mm" senza specificare su quali errori. I suoi valori di riferimento (Tabella 2, riga Baseline: AUCJ 0.11 con MPJPE 57.6 mm e PAJ 11.0 mm) permettono di capirlo:
+
+| AUC calcolata su… | Valore atteso con gli errori della Baseline |
+|---|---|
+| errori dopo Procrustes (circa 11 mm) | circa 0.78 |
+| errori root-relative (circa 21 mm) | circa 0.59 |
+| errori assoluti nella camera (circa 58 mm) | circa 0.2 |
+
+Solo la terza è compatibile con 0.11 (AUCJ) e 0.17 (AUCV). Usare la stessa definizione rende i nostri numeri confrontabili con quelli della traccia. Va scritto nel report.
+
+### Verifica
+30 test passati e 8 saltati (quelli che richiedono il dataset vero o il modello). I test usano dati sintetici con risultato noto: traslazione nota → RRJ = RRV = 0; scala + rotazione + traslazione → PAJ = PAV = 0; frame non visibili ignorati; AUC calcolata sui singoli giunti.
+
+### Cosa manca alla Coppia 1
+L'integrazione di HaMeR ufficiale (`src/models/hamer/`) e le celle 3.1–3.3: valutazione sul test e prima riga della Tabella 1.
 
 ---
 
