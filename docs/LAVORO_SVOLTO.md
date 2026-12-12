@@ -450,7 +450,10 @@ Fuori dalla tabella, l'AUC calcolata come nel paper di HaMeR (errori dopo l'alli
 
 ### Da sapere per chi usa il modello
 - La prima volta `setup_hamer.py` scarica 6 GB nel proprio Drive (circa 1 minuto su Colab); poi solo estrazione.
+- `setup_hamer.py` legge il file **originale** `MANO_RIGHT.pkl` in `HOI_Project/mano` (non la copia `MANO_RIGHT_clean.pkl` della Parte 1, che ha le chiavi rinominate: smplx vuole quelle originali). Chi ha fatto la Parte 1 lo ha già; se manca, lo script si ferma con un messaggio che dice cosa caricare.
 - `PretrainedHaMeR` non blocca i gradienti: la Coppia 2 può usarlo come punto di partenza per il fine-tuning (`model.hamer` è il modello ufficiale).
+- **Per il fine-tuning (Coppia 2):** dentro `model.hamer`, oltre alla rete, c'è anche il **discriminatore** di HaMeR (`model.hamer.discriminator`), che serve solo per la loss avversaria con cui gli autori allenavano su immagini con annotazioni solo 2D. Per allenare su DexYCB conviene passare all'ottimizzatore solo `model.hamer.backbone` e `model.hamer.mano_head`, come fa il codice ufficiale per la rete (`get_parameters()` in `hamer/models/hamer.py`).
+- Nella cella 3.3 gli errori sono stampati con 2 decimali e le AUC con 3; il file `outputs/table1_hamer_pretrained.json` contiene i valori completi.
 - Il vecchio segnaposto `src/models/hamer/model.py` (`HaMeR`) resta, perché lo usa ancora lo scheletro del modello HOI della Parte 3.
 
 ---

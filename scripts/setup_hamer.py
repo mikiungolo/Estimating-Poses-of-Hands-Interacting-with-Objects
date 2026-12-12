@@ -63,7 +63,13 @@ def main() -> None:
 
     mano_dst = code_dir / "_DATA" / "data" / "mano" / "MANO_RIGHT.pkl"
     if not mano_dst.exists():
-        mano_without_chumpy(Path(config.mano_dir) / "MANO_RIGHT.pkl", mano_dst)
+        mano_src = Path(config.mano_dir) / "MANO_RIGHT.pkl"
+        if not mano_src.exists():
+            # the ORIGINAL file is needed: smplx expects its original keys, which the
+            # MANO_RIGHT_clean.pkl copy of Part 1 (scripts/convert_mano.py) renames
+            sys.exit(f"{mano_src} not found: upload the original MANO_RIGHT.pkl "
+                     "(mano.is.tue.mpg.de) into your Drive, folder HOI_Project/mano")
+        mano_without_chumpy(mano_src, mano_dst)
 
     print(f"HaMeR ready: code {code_dir}, weights {hcfg.pretrained_path} "
           f"(archive in your Drive: {archive.stat().st_size / 1e9:.1f} GB)")
