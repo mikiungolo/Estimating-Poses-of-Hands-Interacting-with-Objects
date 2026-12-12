@@ -88,7 +88,7 @@ class HaMeR(nn.Module):
         self.register_buffer('mano_shapedirs', torch.from_numpy(mano_right['shapedirs']).float())
         self.register_buffer('mano_posedirs', torch.from_numpy(mano_right['posedirs']).float())
         self.register_buffer('mano_J_regressor', torch.from_numpy(mano_right['J_regressor']).float())
-        self.register_buffer('mano_parents', torch.from_numpy(mano_right['kintree_table'][0]).long())
+        self.register_buffer('mano_parents', torch.from_numpy(mano_right['parents']).long())
         self.register_buffer('mano_weights', torch.from_numpy(mano_right['weights']).float())
 
     def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:

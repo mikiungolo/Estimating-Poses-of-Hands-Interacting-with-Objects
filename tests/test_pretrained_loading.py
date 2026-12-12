@@ -4,6 +4,7 @@ from __future__ import annotations
 import tempfile
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 import torch
 from omegaconf import OmegaConf
@@ -38,8 +39,7 @@ def _mock_mano():
         'shapedirs': torch.randn(778, 3, 10).numpy(),
         'posedirs': torch.randn(778, 3, 48).numpy(),
         'J_regressor': torch.randn(21, 778).numpy(),
-        'kintree_table': torch.tensor([[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-                                        [-1, 0, 1, 2, 3, 0, 5, 6, 7, 0, 9, 10, 11, 0, 13, 14]]).numpy(),
+        'parents': np.array([-1, 0, 1, 2, 3, 0, 5, 6, 7, 0, 9, 10, 11, 0, 13, 14], dtype=np.int64),
         'weights': torch.randn(778, 16).numpy(),
     })
 
