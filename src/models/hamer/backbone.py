@@ -65,9 +65,14 @@ class ViTBackbone(nn.Module):
 
 
 def create_vit_backbone(config) -> ViTBackbone:
-    """Factory from config."""
+    """Factory from config.
+
+    pretrained=False because HaMeR fine-tuning always loads the official HaMeR
+    checkpoint via `load_pretrained_weights()` right after model creation, so
+    downloading timm pretrained weights first would be a waste of time/bandwidth.
+    """
     return ViTBackbone(
         model_name=config.hamer.backbone,
-        pretrained=True,
+        pretrained=False,
         freeze=config.hoi.freeze_backbone,
     )

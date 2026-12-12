@@ -248,13 +248,28 @@ class HaMeR(nn.Module):
             new_k = k.replace('hamer.backbone.', 'backbone.vit.').replace('backbone.', 'backbone.vit.')
             new_state_dict[new_k] = v
 
+        # Drop keys whose shape doesn't match the model (e.g. pos_embed may have a
+        # different number of tokens between the official checkpoint and our ViT).
+        model_state = self.state_dict()
+        compatible = {}
+        skipped = []
+        for k, v in new_state_dict.items():
+            if k in model_state and model_state[k].shape == v.shape:
+                compatible[k] = v
+            else:
+                skipped.append((k, tuple(v.shape), tuple(model_state[k].shape) if k in model_state else "missing"))
+
         # Load with strict=False (head weights won't match - expected)
-        missing, unexpected = self.load_state_dict(new_state_dict, strict=False)
+        missing, unexpected = self.load_state_dict(compatible, strict=False)
 
         print(f"Loaded backbone ViT from {ckpt_path}")
-        print(f"  Keys loaded: {len(new_state_dict)}")
+        print(f"  Keys loaded: {len(compatible)}")
         print(f"  Missing (head MLPs, normal): {len(missing)}")
         print(f"  Unexpected: {len(unexpected)}")
+        if skipped:
+            print(f"  Skipped (shape mismatch): {len(skipped)}")
+            for k, ckpt_shape, model_shape in skipped[:5]:
+                print(f"    {k}: ckpt={ckpt_shape} vs model={model_shape}")
 
         return missing, unexpected
 
