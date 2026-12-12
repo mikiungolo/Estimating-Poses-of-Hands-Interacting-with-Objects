@@ -72,7 +72,7 @@ data:
 # src/models/hamer/official.py (PretrainedHaMeR). backbone ... num_vertices: placeholder
 # model of src/models/hamer/model.py, still used by the HOI model skeleton (Part 3).
 hamer:
-  backbone: "vit_huge_patch16_224"
+  backbone: "vit_base_patch16_224"
   mano_params: 48
   num_joints: 21
   num_vertices: 778
