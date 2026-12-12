@@ -41,30 +41,29 @@ def load_config(path: str):
     return OmegaConf.create(OmegaConf.to_container(config, resolve=True))
 
 
-def download_to_drive(name: str, drive_id: str, drive_dir: Path) -> Path:
-    """Download one archive into your Drive, unless it is already there."""
-    target = drive_dir / name
+def download_archive(name: str, drive_id: str, target_dir: Path) -> Path:
+    """Download one archive into target_dir (e.g. Colab local disk), unless it is already there."""
+    target = target_dir / name
     if target.exists() and target.stat().st_size > 0:
-        print(f"[drive] {name}: already in your Drive ({target.stat().st_size / 1e9:.2f} GB)")
+        print(f"[download] {name}: already in {target_dir} ({target.stat().st_size / 1e9:.2f} GB)")
         return target
 
     import gdown
 
-    drive_dir.mkdir(parents=True, exist_ok=True)
-    partial = drive_dir / f"{name}.part"
-    print(f"[drive] {name}: downloading into {drive_dir} ...")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    partial = target_dir / f"{name}.part"
+    print(f"[download] {name}: downloading from Google Drive into {target_dir} ...")
     try:
         result = gdown.download(id=drive_id, output=str(partial), quiet=False)
     except Exception as e:  # gdown raises on quota / permission errors
         result = None
-        print(f"[drive] download error: {e}", file=sys.stderr)
+        print(f"[download] download error: {e}", file=sys.stderr)
 
     if not result or not partial.exists():
         print(
-            f"\n[drive] Could not download {name} automatically.\n"
+            f"\n[download] Could not download {name} automatically.\n"
             f"  Do it by hand: open {DRIVE_URL.format(drive_id)}\n"
-            f"  -> 'Make a copy' (or download and upload it) into {drive_dir}\n"
-            f"  -> rename the copy to '{name}', then run this script again.",
+            f"  -> download it and place it as '{target}', then run this script again.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -74,7 +73,11 @@ def download_to_drive(name: str, drive_id: str, drive_dir: Path) -> Path:
 
 
 def extract_locally(archive: Path, data_root: Path, tmp_dir: Path) -> None:
-    """Copy an archive from Drive to the local disk and extract it into data_root."""
+    """Extract an archive into data_root.
+
+    If the archive lives on Drive, it is copied to the local scratch dir first.
+    If it was already downloaded directly into tmp_dir, it is used in place.
+    """
     marker = data_root / f".extracted_{archive.name}"
     if marker.exists():
         print(f"[local] {archive.name}: already extracted in {data_root}")
@@ -85,11 +88,24 @@ def extract_locally(archive: Path, data_root: Path, tmp_dir: Path) -> None:
     local_copy = tmp_dir / archive.name
 
     start = time.time()
-    print(f"[local] {archive.name}: copying from Drive ...")
-    shutil.copyfile(archive, local_copy)
-    print(f"[local] {archive.name}: extracting into {data_root} ...")
-    subprocess.run(["tar", "-xzf", str(local_copy), "-C", str(data_root)], check=True)
-    local_copy.unlink()
+    try:
+        same = archive.resolve() == local_copy.resolve()
+    except Exception:
+        same = False
+
+    if same:
+        print(f"[local] {archive.name}: already on local disk, skipping copy ...")
+        source = archive
+    else:
+        print(f"[local] {archive.name}: copying from Drive ...")
+        shutil.copyfile(archive, local_copy)
+        source = local_copy
+
+    print(f"[local] {source.name}: extracting into {data_root} ...")
+    subprocess.run(["tar", "-xzf", str(source), "-C", str(data_root)], check=True)
+
+    if source == local_copy and local_copy.exists():
+        local_copy.unlink()
     marker.touch()
     print(f"[local] {archive.name}: done in {(time.time() - start) / 60:.1f} min")
 
@@ -124,13 +140,19 @@ def main() -> None:
 
     archives = []
     for key, f in config.dexycb.files.items():
+        drive_path = drive_dir / f.name
         if args.skip_download:
-            path = drive_dir / f.name
-            if not path.exists():
+            if not drive_path.exists():
                 sys.exit(f"[drive] {f.name} ({key}) not found in {drive_dir}")
+            archives.append(drive_path)
+        elif drive_path.exists() and drive_path.stat().st_size > 0:
+            # Copia da Drive: comportamento invariato per chi ha già gli archivi su Drive
+            archives.append(drive_path)
+            print(f"[drive] {f.name}: already in your Drive, copying from Drive ...")
         else:
-            path = download_to_drive(f.name, f.drive_id, drive_dir)
-        archives.append(path)
+            # Nessuna copia su Drive: scarica direttamente dal link di config.yaml
+            path = download_archive(f.name, f.drive_id, Path(args.tmp_dir))
+            archives.append(path)
 
     if not args.download_only:
         for archive in archives:
