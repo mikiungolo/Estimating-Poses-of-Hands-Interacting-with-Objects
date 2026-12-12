@@ -107,6 +107,13 @@ train:
     grad_accum_steps: 1
     save_every: 5
     clip_grad_norm: 1.0
+    loss_weights:
+      l3d_abs: 1.0
+      l3d_rel: 1.0
+      l2d: 1.0
+      lmano_rot: 1.0
+      lmano_betas: 1.0
+      lmano_betas_reg: 0.1
 
   hoi:
     checkpoint_subdir: "hoi_model"

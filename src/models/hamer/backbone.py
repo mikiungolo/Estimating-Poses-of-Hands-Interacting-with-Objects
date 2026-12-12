@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
-from timm.models.vision_transformer import VisionTransformer
+import timm
 
 
 class ViTBackbone(nn.Module):
@@ -26,7 +26,8 @@ class ViTBackbone(nn.Module):
         self.model_name = model_name
         self.out_indices = out_indices
 
-        self.vit = VisionTransformer.from_pretrained(model_name) if pretrained else VisionTransformer(model_name)
+        # Use timm.create_model for proper pretrained loading
+        self.vit = timm.create_model(model_name, pretrained=pretrained, num_classes=0)
 
         if freeze:
             for param in self.vit.parameters():
@@ -41,11 +42,26 @@ class ViTBackbone(nn.Module):
         Returns:
             feature_maps: (B, embed_dim, H/16, W/16)
         """
-        raise NotImplementedError("Implement forward with feature extraction")
+        # Use timm's forward_features to get patch tokens (without CLS)
+        # Returns (B, num_patches, embed_dim)
+        features = self.vit.forward_features(x)
+
+        # features is (B, num_patches + 1, embed_dim) with CLS token at index 0
+        # Remove CLS token and reshape to spatial
+        patch_tokens = features[:, 1:]  # (B, num_patches, embed_dim)
+        B, N, C = patch_tokens.shape
+        H = W = int(N ** 0.5)  # assumes square
+        feature_maps = patch_tokens.transpose(1, 2).reshape(B, C, H, W)
+
+        # Store for HaMeR forward
+        self.last_feat_maps = feature_maps
+        return feature_maps
 
     def forward_features(self, x: torch.Tensor) -> torch.Tensor:
-        """Extract global features (CLS token or pooled)."""
-        raise NotImplementedError("Implement forward_features")
+        """Extract global features (CLS token)."""
+        features = self.vit.forward_features(x)
+        cls_token = features[:, 0]  # (B, embed_dim)
+        return cls_token
 
 
 def create_vit_backbone(config) -> ViTBackbone:
