@@ -95,7 +95,14 @@ class PretrainedHaMeR(nn.Module):
         img = batch["rgb"]
         img = torch.where(is_right[:, None, None, None], img, img.flip(-1))   # left -> mirrored
         out = self.hamer({"img": img})
+        # From here on everything in float32, also when training with mixed precision (autocast):
+        # the projection K @ X multiplies millimetres by the focal length (~600 mm x 600 px), far
+        # above the float16 maximum (65504), so in float16 joints_2d would become inf.
+        with torch.autocast(device_type=img.device.type, enabled=False):
+            return self._to_dexycb(out, batch, is_right)
 
+    def _to_dexycb(self, out: dict, batch: dict[str, torch.Tensor], is_right: torch.Tensor) -> dict[str, torch.Tensor]:
+        """HaMeR output (crop camera, mirrored left hands) -> DexYCB camera, millimetres, float32."""
         # back to the original side (HaMeR's 21 joints are in the DexYCB / OpenPose order)
         joints = mirror_points(out["pred_keypoints_3d"].float(), is_right)
         verts = mirror_points(out["pred_vertices"].float(), is_right)
@@ -149,6 +156,15 @@ def prepare_for_finetuning(model: PretrainedHaMeR, train_cfg: DictConfig) -> lis
         backbone.pos_embed.requires_grad_(False)
         for block in backbone.blocks[:n_frozen]:
             block.requires_grad_(False)
+        if backbone.use_checkpoint:
+            # The official ViT uses torch.utils.checkpoint in its default (reentrant) mode, which
+            # computes no gradient for the parameters of a block whose input does not require grad.
+            # With the first blocks frozen, nothing before the trained blocks requires grad: mark the
+            # patch embedding output as requiring grad so the trained blocks still get their gradients.
+            def _require_grad(module, inputs, output):
+                if torch.is_grad_enabled():
+                    output[0].requires_grad_(True)
+            backbone.patch_embed.register_forward_hook(_require_grad)
 
     params = [p for p in list(backbone.parameters()) + list(hamer.mano_head.parameters()) if p.requires_grad]
     print(f"Fine-tuning {sum(p.numel() for p in params) / 1e6:.0f} M parameters "

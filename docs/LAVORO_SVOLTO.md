@@ -482,6 +482,10 @@ Altri dettagli: con gradient accumulation la loss è divisa per il numero di pas
 ### File
 `src/models/losses.py` (`HaMeRLoss`), `src/training/trainer.py`, `src/models/hamer/official.py` (`prepare_for_finetuning`), `configs/config.yaml` (`train.hamer`), `main.ipynb` (sezione 4), `tests/test_losses.py`, `tests/test_trainer.py` (54 test passati in totale).
 
+### Prova breve su Colab (13/12/2026) e correzione trovata
+Prima prova (40 batch per epoca, 2 epoche, T4): la loss 2D risultava `inf` e il modello non cambiava (val MPJPE identico prima e dopo). Causa: con la mixed precision la proiezione `K @ X` (millimetri × focale, circa 600.000) veniva calcolata in float16, il cui massimo è 65.504, quindi `joints_2d` diventava `inf` e il GradScaler saltava ogni passo. Correzione in `official.py`: la conversione dall'output di HaMeR alla camera DexYCB (`_to_dexycb`) gira sempre in float32, anche dentro autocast. La valutazione della Tabella 1 (senza autocast) non era toccata.
+Altre due correzioni: con `freeze_backbone_blocks > 0` e gradient checkpointing i blocchi allenati non ricevevano gradiente (checkpoint "reentrant" del ViT ufficiale), sistemato con un hook su `patch_embed`; nuova opzione `log_every` per stampare loss, lr e secondi per batch ogni N batch.
+
 ### Da fare
 Una **prova breve su Colab** (pochi batch con `max_train_batches`) per misurare memoria GPU, tempo per batch e dimensione dei checkpoint; in base ai numeri si fissano `epochs`, `train_frame_stride` ed eventualmente `freeze_backbone_blocks`, poi l'allenamento vero e la seconda riga della Tabella 1.
 

@@ -16,6 +16,7 @@ Generic training loop (HaMeR fine-tuning in Task 2, HOI model in Part 3).
 Options of the training section (config.train.<model>):
     mixed_precision, grad_accum_steps, clip_grad_norm, warmup_steps,
     max_train_batches / max_val_batches (optional, only for quick checks: stop each epoch early)
+    log_every (optional, default 200): print running loss, lr and s/batch every N batches
 """
 from __future__ import annotations
 
@@ -82,6 +83,7 @@ class Trainer:
         self.clip_grad_norm = self.train_cfg.get("clip_grad_norm", 1.0)
         self.warmup_steps = int(self.train_cfg.get("warmup_steps", 0))
         self.max_train_batches = self.train_cfg.get("max_train_batches", None)
+        self.log_every = int(self.train_cfg.get("log_every", 200))   # print the running loss every N batches
         self.max_val_batches = self.train_cfg.get("max_val_batches", None)
 
         self.checkpoint_dir = Path(checkpoint_dir or config.checkpoint_dir)
@@ -169,8 +171,8 @@ class Trainer:
                     scheduler.step()
 
             for k, v in loss_dict.items():
-                sums[k] = sums.get(k, 0.0) + float(v)
-            if (step + 1) % 200 == 0:
+                sums[k] = sums.get(k, 0.0) + float(v.detach())
+            if (step + 1) % self.log_every == 0:
                 print(f"  epoch {epoch} batch {step + 1}/{n_batches}  loss {sums['loss'] / (step + 1):.4f}  "
                       f"lr {self.optimizer.param_groups[0]['lr']:.2e}  {(time.time() - start) / (step + 1):.2f} s/batch")
 

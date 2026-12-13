@@ -152,3 +152,10 @@ class TestTrainer:
         with tempfile.TemporaryDirectory() as tmp:
             trainer = _trainer(tmp)
             assert trainer.start_epoch == 0 and trainer.best_metric == float("inf")
+
+
+def test_log_every_prints_running_loss(capsys):
+    with tempfile.TemporaryDirectory() as tmp:
+        trainer = _trainer(tmp, n_train=8, batch_size=2, log_every=2)
+        trainer.train_epoch(0, trainer.make_scheduler(epochs=1))
+        assert capsys.readouterr().out.count("batch ") == 2     # after batches 2 and 4

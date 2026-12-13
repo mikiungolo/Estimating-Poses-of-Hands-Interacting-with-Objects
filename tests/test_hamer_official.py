@@ -76,3 +76,29 @@ def test_mirroring_points_and_rotations_is_consistent():
     assert torch.equal(mirrored_rot[0], rots[0]) and torch.equal(mirror_points(pts, is_right)[0], pts[0])
     assert torch.allclose(torch.linalg.det(mirrored_rot[1]), torch.ones(16), atol=1e-5)    # still rotations
     assert torch.allclose(mirror_rotations(mirrored_rot, is_right), rots, atol=1e-6)       # involution
+
+
+def test_dexycb_conversion_stays_float32_under_autocast():
+    """Training uses mixed precision: the conversion to the DexYCB camera must still run in
+    float32 (K @ X in millimetres overflows float16) and give the same result as without autocast."""
+    from src.models.hamer.official import PretrainedHaMeR
+
+    torch.manual_seed(0)
+    B = 4
+    K = torch.zeros(B, 3, 3)
+    K[:, 0, 0], K[:, 1, 1], K[:, 0, 2], K[:, 1, 2], K[:, 2, 2] = 616.6, 616.3, 308.6, 248.5, 1.0
+    out = {"pred_keypoints_3d": torch.randn(B, 21, 3) * 0.05, "pred_vertices": torch.randn(B, 778, 3) * 0.05,
+           "pred_cam": torch.stack([torch.rand(B) + 4, torch.randn(B) * 0.01, torch.randn(B) * 0.01], -1),
+           "pred_mano_params": {"global_orient": torch.eye(3).expand(B, 1, 3, 3), "betas": torch.zeros(B, 10),
+                                "hand_pose": torch.eye(3).expand(B, 15, 3, 3)}}
+    batch = {"camera_intrinsics": K, "crop_box": torch.tensor([300.0, 240.0, 200.0]).expand(B, 3)}
+    is_right = torch.tensor([True, False, True, False])
+
+    ref = PretrainedHaMeR._to_dexycb(None, out, batch, is_right)
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        model = PretrainedHaMeR.__new__(PretrainedHaMeR)
+        with torch.autocast(device_type="cpu", enabled=False):
+            res = PretrainedHaMeR._to_dexycb(model, out, batch, is_right)
+    for k in ("joints_3d", "joints_2d", "vertices"):
+        assert res[k].dtype == torch.float32 and torch.isfinite(res[k]).all()
+        assert torch.allclose(res[k], ref[k])
