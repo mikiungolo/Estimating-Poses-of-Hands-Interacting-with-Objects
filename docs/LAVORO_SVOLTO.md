@@ -33,6 +33,7 @@ Per ogni blocco trovi:
 | 7 | [Parte 2 · passo 0 comune: batch per HaMeR](#7-parte-2--passo-0-comune-batch-per-hamer) | 10/12/2026 | `main` |
 | 8 | [Parte 2 · Coppia 1: metriche della Tabella 1](#8-parte-2--coppia-1-metriche-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
 | 9 | [Parte 2 · Coppia 1: HaMeR pre-addestrato, prima riga della Tabella 1](#9-parte-2--coppia-1-hamer-pre-addestrato-prima-riga-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
+| 10 | [Parte 2 · Coppia 2: fine-tuning di HaMeR, revisione e correzioni](#10-parte-2--coppia-2-fine-tuning-di-hamer-revisione-e-correzioni) | 13/12/2026 | `task2-finetuning` |
 
 ---
 
@@ -450,8 +451,39 @@ Fuori dalla tabella, l'AUC calcolata come nel paper di HaMeR (errori dopo l'alli
 
 ### Da sapere per chi usa il modello
 - La prima volta `setup_hamer.py` scarica 6 GB nel proprio Drive (circa 1 minuto su Colab); poi solo estrazione.
+- `setup_hamer.py` legge il file **originale** `MANO_RIGHT.pkl` in `HOI_Project/mano` (non la copia `MANO_RIGHT_clean.pkl` della Parte 1, che ha le chiavi rinominate: smplx vuole quelle originali). Chi ha fatto la Parte 1 lo ha già; se manca, lo script si ferma con un messaggio che dice cosa caricare.
 - `PretrainedHaMeR` non blocca i gradienti: la Coppia 2 può usarlo come punto di partenza per il fine-tuning (`model.hamer` è il modello ufficiale).
+- **Per il fine-tuning (Coppia 2):** dentro `model.hamer`, oltre alla rete, c'è anche il **discriminatore** di HaMeR (`model.hamer.discriminator`), che serve solo per la loss avversaria con cui gli autori allenavano su immagini con annotazioni solo 2D. Per allenare su DexYCB conviene passare all'ottimizzatore solo `model.hamer.backbone` e `model.hamer.mano_head`, come fa il codice ufficiale per la rete (`get_parameters()` in `hamer/models/hamer.py`).
+- Nella cella 3.3 gli errori sono stampati con 2 decimali e le AUC con 3; il file `outputs/table1_hamer_pretrained.json` contiene i valori completi.
 - Il vecchio segnaposto `src/models/hamer/model.py` (`HaMeR`) resta, perché lo usa ancora lo scheletro del modello HOI della Parte 3.
+
+---
+
+## 10. Parte 2 · Coppia 2: fine-tuning di HaMeR, revisione e correzioni
+
+**Riferimento alla traccia:** *"A second round of experiments consist of training HaMeR architecture using DexYCB dataset"*, seconda riga della Tabella 1 ("HaMeR").
+
+### Da dove parte
+La Coppia 2 (branch `task2-finetuning`) ha scritto loss, Trainer e celle 4.1–4.2 sopra il lavoro della Coppia 1: modello `PretrainedHaMeR`, filtro `hand_visible`, rotazioni confrontate con `mano_rotmat`, giunti 2D normalizzati con il ritaglio, scelta del checkpoint sul validation, valutazione finale con `evaluate_hand_metrics`. Questa impostazione è corretta ed è rimasta. Nella revisione sono emersi quattro problemi, corretti come segue; in più il branch è stato allineato a `main`.
+
+### Correzioni
+| Problema | Prima | Dopo | Fonte |
+|---|---|---|---|
+| **Loss sbilanciata** | MSE in mm² con tutti i pesi a 1: il termine sulla posizione assoluta valeva circa 480 (38 mm²), gli altri tra 0.001 e 10, quindi decideva quasi tutto il gradiente | Loss del paper: **L1** sui giunti 3D **root-relative** in metri e sui giunti 2D normalizzati con il ritaglio, **MSE** su rotazioni MANO e betas, con i **pesi ufficiali** (0.05, 0.01, 0.001, 0.001, 0.0005). Tolto il termine che spingeva le betas verso 0 (contrario alle betas vere). Posizione 3D assoluta disponibile come opzione, peso 0 | paper Ref9 sez. 3.4 eq. 1–2; codice ufficiale `losses.py`, `hamer_vit_transformer.yaml` |
+| **Cosa si allena e learning rate** | tutti i parametri (anche il discriminatore), lr 1e-4 | solo **backbone ViT + MANO head** (`prepare_for_finetuning`), **lr 1e-5**, weight decay 1e-4 | `HAMER.get_parameters()` e config ufficiali |
+| **Scheduler** | warmup (5 epoche) e coseno aggiornati per epoca: con 2–3 epoche il warmup non finiva | warmup di **500 passi**, poi coseno fino a 0, aggiornati **a ogni passo** dell'ottimizzatore; stato salvato e ripreso | — |
+| **Fattibilità su T4** | 50 epoche, batch 32, checkpoint completi da ~8 GB | **2 epoche**, **batch 8** (come HaMeR), **gradient checkpointing** del ViT; checkpoint con **solo i pesi allenati** (`best.pth`, `last.pth` per riprendere dopo una disconnessione); opzioni `freeze_backbone_blocks` e `train_frame_stride` se servono | — |
+
+Altri dettagli: con gradient accumulation la loss è divisa per il numero di passi accumulati; il miglior valore di validazione è salvato nel checkpoint; le AUC sono stampate con 3 decimali; le celle 4.1–4.2 sono riscritte nel formato del resto del notebook.
+
+### Perché L1 sui giunti e MSE sui parametri
+È esattamente la formulazione del paper di HaMeR (Eq. 1: `||θ − θ*||² + ||β − β*||² + ||X − X*||₁`; Eq. 2: `||x − x*||₁`). L'L1 sui giunti è meno sensibile ai pochi frame con errori molto grandi (mani al bordo o molto occluse), che con l'MSE dominerebbero l'allenamento. Ogni termine è sommato sulle coordinate e mediato sui campioni visibili; il codice ufficiale somma anche sul batch, il che cambia solo la scala complessiva della loss e non le proporzioni tra i termini.
+
+### File
+`src/models/losses.py` (`HaMeRLoss`), `src/training/trainer.py`, `src/models/hamer/official.py` (`prepare_for_finetuning`), `configs/config.yaml` (`train.hamer`), `main.ipynb` (sezione 4), `tests/test_losses.py`, `tests/test_trainer.py` (54 test passati in totale).
+
+### Da fare
+Una **prova breve su Colab** (pochi batch con `max_train_batches`) per misurare memoria GPU, tempo per batch e dimensione dei checkpoint; in base ai numeri si fissano `epochs`, `train_frame_stride` ed eventualmente `freeze_backbone_blocks`, poi l'allenamento vero e la seconda riga della Tabella 1.
 
 ---
 

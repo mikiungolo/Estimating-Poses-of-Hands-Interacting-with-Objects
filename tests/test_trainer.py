@@ -1,4 +1,4 @@
-"""Tests for Trainer (Task 2 fine-tuning)."""
+"""Tests for Trainer (Task 2 fine-tuning): schedule, accumulation, light checkpoints, resume."""
 from __future__ import annotations
 
 import math
@@ -11,292 +11,144 @@ import torch.nn as nn
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader, Dataset
 
-from src.training.trainer import Trainer
 from src.models.losses import HaMeRLoss
+from src.training.trainer import Trainer, load_trainable_state_dict, trainable_state_dict
+from src.utils.metrics import HAND_METRIC_KEYS
 
 
 class _TinyModel(nn.Module):
-    """Minimal model for testing Trainer."""
+    """Returns the PretrainedHaMeR dictionary; the prediction moves with two parameters."""
+
     def __init__(self):
         super().__init__()
-        self.param = nn.Parameter(torch.randn(1))  # Dummy parameter for gradients
+        self.offset = nn.Parameter(torch.full((3,), 20.0))     # mm, trained
+        self.frozen = nn.Parameter(torch.zeros(1), requires_grad=False)
 
     def forward(self, batch):
-        # Returns dummy predictions matching HaMeR Contract 2
-        B = batch['joints_3d'].shape[0]
-        device = batch['joints_3d'].device
-        # Use self.param to ensure gradients flow
-        dummy = self.param * 0 + 1  # keeps gradient connection
+        B = batch["joints_3d"].shape[0]
+        joints = batch["joints_3d"] + self.offset
         return {
-            'joints_3d': (torch.randn(B, 21, 3, device=device) * dummy).requires_grad_(True),
-            'joints_2d': (torch.randn(B, 21, 2, device=device) * dummy).requires_grad_(True),
-            'vertices': (torch.randn(B, 778, 3, device=device) * dummy).requires_grad_(True),
-            'global_orient': torch.eye(3, device=device).unsqueeze(0).unsqueeze(0).repeat(B, 1, 1, 1),
-            'hand_pose': torch.eye(3, device=device).unsqueeze(0).repeat(B, 15, 1, 1),
-            'betas': (torch.randn(B, 10, device=device) * dummy).requires_grad_(True),
+            "joints_3d": joints,
+            "vertices": batch["verts_3d"] + self.offset,
+            "joints_2d": batch["joints_2d"] + self.offset[:2],
+            "global_orient": torch.eye(3).expand(B, 1, 3, 3),
+            "hand_pose": torch.eye(3).expand(B, 15, 3, 3),
+            "betas": batch["mano_betas"] + self.frozen,
         }
 
 
 class _TinyDataset(Dataset):
-    """Tiny dataset for testing."""
-    def __init__(self, length=4):
+    def __init__(self, length=8):
         self.length = length
 
     def __len__(self):
         return self.length
 
     def __getitem__(self, idx):
-        torch.manual_seed(idx)
+        g = torch.Generator().manual_seed(idx)
         return {
-            'joints_3d': torch.randn(21, 3) * 30.0,
-            'joints_2d': torch.randn(21, 2) * 100.0,
-            'verts_3d': torch.randn(778, 3) * 30.0,  # required by hand_errors
-            'mano_rotmat': torch.eye(3).unsqueeze(0).repeat(16, 1, 1),
-            'mano_betas': torch.randn(10) * 0.5,
-            'hand_visible': torch.tensor(idx % 2 == 0, dtype=torch.bool),  # half visible
-            'crop_box': torch.tensor([200.0, 200.0, 256.0]),
+            "joints_3d": torch.randn(21, 3, generator=g) * 30.0 + torch.tensor([0.0, 0.0, 800.0]),
+            "verts_3d": torch.randn(778, 3, generator=g) * 30.0 + torch.tensor([0.0, 0.0, 800.0]),
+            "joints_2d": torch.rand(21, 2, generator=g) * 400.0,
+            "mano_rotmat": torch.eye(3).expand(16, 3, 3).clone(),
+            "mano_betas": torch.randn(10, generator=g) * 0.5,
+            "crop_box": torch.tensor([300.0, 200.0, 256.0]),
+            "hand_visible": torch.tensor(idx % 4 != 3),
         }
 
 
-def _make_config():
-    """Minimal config for Trainer."""
-    return OmegaConf.create({
-        "train": {
-            "hamer": {
-                "loss_weights": {
-                    "l3d_abs": 1.0, "l3d_rel": 1.0, "l2d": 1.0,
-                    "lmano_rot": 1.0, "lmano_betas": 1.0, "lmano_betas_reg": 0.1,
-                },
-                "mixed_precision": False,  # CPU test
-                "grad_accum_steps": 1,
-                "clip_grad_norm": 1.0,
-                "warmup_epochs": 2,
-                "save_every": 2,
-            }
-        }
-    })
+def _config(**train):
+    hamer = {"mixed_precision": False, "grad_accum_steps": 1, "clip_grad_norm": 1.0, "warmup_steps": 2,
+             "loss_weights": {"keypoints_3d_abs": 1.0}}
+    hamer.update(train)
+    return OmegaConf.create({"train": {"hamer": hamer}, "checkpoint_dir": "unused"})
+
+
+def _trainer(tmpdir, model=None, lr=1e-1, n_train=8, batch_size=2, **train):
+    config = _config(**train)
+    model = model or _TinyModel()
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr, weight_decay=0.0)
+    return Trainer(model, DataLoader(_TinyDataset(n_train), batch_size=batch_size),
+                   DataLoader(_TinyDataset(4), batch_size=2), optimizer, HaMeRLoss(config), config,
+                   torch.device("cpu"), checkpoint_dir=tmpdir, train_cfg=config.train.hamer)
 
 
 class TestTrainer:
-    """Unit tests for Trainer."""
+    def test_training_reduces_the_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = _trainer(tmp)
+            before = trainer.validate(0)["MPJPE"]
+            trainer.fit(3)
+            after = trainer.validate(3)["MPJPE"]
+            assert after < before
 
-    def test_train_epoch_runs_forward_backward_step(self):
-        """train_epoch should run forward, backward, and optimizer step."""
-        config = _make_config()
-        model = _TinyModel()
-        loss_fn = HaMeRLoss(config)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    def test_validate_returns_table1_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics = _trainer(tmp).validate(0)
+            assert set(HAND_METRIC_KEYS) <= set(metrics)
+            assert metrics["MPJPE"] == pytest.approx(math.sqrt(3) * 20.0, rel=1e-4)   # offset (20, 20, 20) mm
 
-        train_loader = DataLoader(_TinyDataset(4), batch_size=2)
-        val_loader = DataLoader(_TinyDataset(2), batch_size=2)
+    def test_lr_warmup_then_cosine_at_every_step(self):
+        """4 optimizer steps per epoch x 2 epochs = 8 steps: warmup 2 steps, then cosine to ~0."""
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = _trainer(tmp, lr=1.0)
+            scheduler = trainer.make_scheduler(epochs=2)
+            lrs = []
+            for _ in range(8):
+                lrs.append(trainer.optimizer.param_groups[0]["lr"])
+                trainer.optimizer.step()
+                scheduler.step()
+            assert lrs[0] == pytest.approx(0.5) and lrs[1] == pytest.approx(1.0)       # warmup
+            assert all(a >= b for a, b in zip(lrs[1:], lrs[2:]))                       # then decreasing
+            assert trainer.optimizer.param_groups[0]["lr"] == pytest.approx(0.0, abs=1e-9)
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            trainer = Trainer(
-                model=model,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                optimizer=optimizer,
-                loss_fn=loss_fn,
-                config=config,
-                device=torch.device("cpu"),
-                checkpoint_dir=tmpdir,
-                train_cfg=config.train.hamer,
-            )
+    def test_gradient_accumulation_steps_the_optimizer_less_often(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = _trainer(tmp, n_train=8, batch_size=2, grad_accum_steps=2)
+            scheduler = trainer.make_scheduler(epochs=1)
+            trainer.train_epoch(0, scheduler)
+            assert scheduler.last_epoch == 2          # 4 batches / 2 = 2 optimizer steps
 
-            # Train one epoch
-            metrics = trainer.train_epoch(0)
+    def test_max_train_batches_stops_the_epoch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = _trainer(tmp, n_train=8, batch_size=2, max_train_batches=1)
+            scheduler = trainer.make_scheduler(epochs=1)
+            trainer.train_epoch(0, scheduler)
+            assert scheduler.last_epoch == 1
 
-            # Check metrics returned
-            assert 'loss' in metrics
-            assert isinstance(metrics['loss'], float)
-            assert metrics['loss'] >= 0
-            for k in ['l3d_abs', 'l3d_rel', 'l2d', 'lmano_rot', 'lmano_betas']:
-                assert k in metrics
+    def test_checkpoints_hold_only_trained_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _trainer(tmp).fit(1)
+            best = torch.load(Path(tmp) / "best.pth", weights_only=False)
+            last = torch.load(Path(tmp) / "last.pth", weights_only=False)
+            assert set(best["model_state_dict"]) == {"offset"}                     # frozen param not saved
+            assert "optimizer_state_dict" not in best
+            assert {"optimizer_state_dict", "scaler_state_dict", "scheduler_state_dict"} <= set(last)
 
-    def test_validate_calls_hand_errors_and_summarize(self):
-        """validate should call hand_errors and summarize, return Table 1 metrics."""
-        config = _make_config()
-        model = _TinyModel()
-        loss_fn = HaMeRLoss(config)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    def test_best_weights_can_be_loaded_into_a_new_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = _trainer(tmp)
+            trainer.fit(2)
+            trained = trainable_state_dict(trainer.model)
+            fresh = _TinyModel()
+            load_trainable_state_dict(fresh, torch.load(Path(tmp) / "last.pth", weights_only=False)["model_state_dict"])
+            assert torch.allclose(fresh.offset, trained["offset"])
+            with pytest.raises(KeyError):
+                load_trainable_state_dict(fresh, {"not_a_parameter": torch.zeros(1)})
 
-        train_loader = DataLoader(_TinyDataset(4), batch_size=2)
-        val_loader = DataLoader(_TinyDataset(4), batch_size=2)
+    def test_resume_continues_epoch_schedule_and_best(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = _trainer(tmp)
+            first.fit(2)
+            resumed = _trainer(tmp)
+            assert resumed.start_epoch == 2
+            assert resumed.best_metric == pytest.approx(first.best_metric)
+            assert torch.allclose(resumed.model.offset, first.model.offset)
+            scheduler = resumed.make_scheduler(epochs=4)
+            scheduler.load_state_dict(resumed._scheduler_state)
+            assert scheduler.last_epoch == 8          # 2 epochs x 4 steps already done
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            trainer = Trainer(
-                model=model,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                optimizer=optimizer,
-                loss_fn=loss_fn,
-                config=config,
-                device=torch.device("cpu"),
-                checkpoint_dir=tmpdir,
-                train_cfg=config.train.hamer,
-            )
-
-            # Validate
-            metrics = trainer.validate(0)
-
-            # Check all Table 1 metrics present
-            table1_keys = ['MPVPE', 'RRV', 'PAV', 'AUCV', 'MPJPE', 'RRJ', 'PAJ', 'AUCJ']
-            for k in table1_keys:
-                assert k in metrics, f"Missing metric: {k}"
-                assert isinstance(metrics[k], float)
-                # NaN is ok (all invisible), but if not NaN should be >= 0
-                if not math.isnan(metrics[k]):
-                    assert metrics[k] >= 0
-
-    def test_checkpoint_best_saved_and_loaded(self):
-        """best.pth should be saved when val MPJPE improves and be loadable."""
-        config = _make_config()
-        model = _TinyModel()
-        loss_fn = HaMeRLoss(config)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
-
-        train_loader = DataLoader(_TinyDataset(4), batch_size=2)
-        val_loader = DataLoader(_TinyDataset(4), batch_size=2)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            trainer = Trainer(
-                model=model,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                optimizer=optimizer,
-                loss_fn=loss_fn,
-                config=config,
-                device=torch.device("cpu"),
-                checkpoint_dir=tmpdir,
-                train_cfg=config.train.hamer,
-            )
-
-            # Run fit for 1 epoch (will save best)
-            trainer.fit(1, run_name="test")
-
-            # Check best.pth exists
-            best_path = Path(tmpdir) / "best.pth"
-            assert best_path.exists(), "best.pth not saved"
-
-            # Load checkpoint and verify contents
-            ckpt = torch.load(best_path, map_location="cpu")
-            assert 'epoch' in ckpt
-            assert 'model_state_dict' in ckpt
-            assert 'optimizer_state_dict' in ckpt
-            assert 'scaler_state_dict' in ckpt
-            assert 'best_metric' in ckpt
-
-            # Verify model can load it
-            new_model = _TinyModel()
-            new_model.load_state_dict(ckpt['model_state_dict'])
-
-    def test_periodic_checkpoint_overwrites_previous(self):
-        """Periodic checkpoints should overwrite previous (only one kept)."""
-        config = _make_config()
-        model = _TinyModel()
-        loss_fn = HaMeRLoss(config)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
-
-        train_loader = DataLoader(_TinyDataset(4), batch_size=2)
-        val_loader = DataLoader(_TinyDataset(4), batch_size=2)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            trainer = Trainer(
-                model=model,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                optimizer=optimizer,
-                loss_fn=loss_fn,
-                config=config,
-                device=torch.device("cpu"),
-                checkpoint_dir=tmpdir,
-                train_cfg=config.train.hamer,
-            )
-
-            # Run fit for 3 epochs (save_every=2 -> saves at epoch 2)
-            trainer.fit(3, run_name="test")
-
-            # Check only one periodic file exists
-            ckpt_dir = Path(tmpdir)
-            periodic_files = list(ckpt_dir.glob("epoch_*.pth"))
-            assert len(periodic_files) <= 1, f"Expected <=1 periodic, got {periodic_files}"
-
-            # best.pth should also exist
-            assert (ckpt_dir / "best.pth").exists()
-
-    def test_lr_scheduler_changes_lr(self):
-        """LR scheduler should change LR (warmup then cosine decay)."""
-        config = _make_config()
-        model = _TinyModel()
-        loss_fn = HaMeRLoss(config)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
-
-        train_loader = DataLoader(_TinyDataset(4), batch_size=2)
-        val_loader = DataLoader(_TinyDataset(4), batch_size=2)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            trainer = Trainer(
-                model=model,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                optimizer=optimizer,
-                loss_fn=loss_fn,
-                config=config,
-                device=torch.device("cpu"),
-                checkpoint_dir=tmpdir,
-                train_cfg=config.train.hamer,
-            )
-
-            initial_lr = optimizer.param_groups[0]['lr']
-
-            # Run 3 epochs to see LR change: warmup_epochs=2, so
-            # epoch 0: LR = 0.5*base, epoch 1: LR = 1.0*base, epoch 2: cosine decay starts
-            trainer.fit(3, run_name="test")
-
-            # LR should have changed from initial
-            current_lr = optimizer.param_groups[0]['lr']
-            assert current_lr != initial_lr, f"LR should change after scheduler steps (initial={initial_lr}, current={current_lr})"
-
-    def test_resume_from_checkpoint(self):
-        """Trainer should resume from checkpoint (epoch, optimizer, scaler)."""
-        config = _make_config()
-        model = _TinyModel()
-        loss_fn = HaMeRLoss(config)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
-
-        train_loader = DataLoader(_TinyDataset(4), batch_size=2)
-        val_loader = DataLoader(_TinyDataset(4), batch_size=2)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            # First training run - save checkpoint at epoch 1 (save_every=2 -> epoch_002.pth has epoch=1)
-            trainer1 = Trainer(
-                model=model,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                optimizer=optimizer,
-                loss_fn=loss_fn,
-                config=config,
-                device=torch.device("cpu"),
-                checkpoint_dir=tmpdir,
-                train_cfg=config.train.hamer,
-            )
-            trainer1.fit(2, run_name="test")  # epochs 0,1 -> saves epoch_002.pth with epoch=1
-
-            # Create new trainer - should resume from epoch 2 (next epoch after saved epoch=1)
-            model2 = _TinyModel()
-            optimizer2 = torch.optim.AdamW(model2.parameters(), lr=1e-3)
-
-            trainer2 = Trainer(
-                model=model2,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                optimizer=optimizer2,
-                loss_fn=loss_fn,
-                config=config,
-                device=torch.device("cpu"),
-                checkpoint_dir=tmpdir,
-                train_cfg=config.train.hamer,
-            )
-
-            # Should resume from epoch 2 (start_epoch = saved_epoch + 1)
-            assert trainer2.start_epoch == 2, f"Expected start_epoch=2, got {trainer2.start_epoch}"
+    def test_no_checkpoint_starts_from_scratch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = _trainer(tmp)
+            assert trainer.start_epoch == 0 and trainer.best_metric == float("inf")

@@ -97,24 +97,31 @@ hoi:
 # so resuming one model never picks up the checkpoints of another.
 train:
   hamer:
+    # Fine-tuning of the official pretrained HaMeR on DexYCB (Task 2, second row of Table 1).
+    # lr / weight_decay / batch_size / loss weights: values of the official HaMeR training
+    # (hamer/configs_hydra/experiment/hamer_vit_transformer.yaml): LR 1e-5, WEIGHT_DECAY 1e-4,
+    # BATCH_SIZE 8, LOSS_WEIGHTS below. epochs / train_frame_stride: chosen for the Colab T4 budget.
     checkpoint_subdir: "hamer_finetuned"
-    epochs: 50
-    lr: 1.0e-4
-    weight_decay: 1.0e-5
-    scheduler: "cosine"
-    warmup_epochs: 5
+    epochs: 2
+    batch_size: 8
+    train_frame_stride: 1           # use 1 train frame every N (consecutive frames are almost identical)
+    lr: 1.0e-5
+    weight_decay: 1.0e-4
+    warmup_steps: 500               # optimizer steps; then cosine decay to 0 (src/training/trainer.py)
     mixed_precision: true
     grad_accum_steps: 1
-    save_every: 5
     clip_grad_norm: 1.0
-    loss_weights:
-      l3d_abs: 1.0
-      l3d_rel: 1.0
-      l2d: 1.0
-      lmano_rot: 1.0
-      lmano_betas: 1.0
-      lmano_betas_reg: 0.1
-
+    gradient_checkpointing: true    # recompute ViT activations in backward: less GPU memory, ~30% slower
+    freeze_backbone_blocks: 0       # freeze the first N of the 32 ViT-H blocks (0 = train all), if memory is short
+    max_train_batches: null         # only for quick checks: stop every epoch after N batches
+    max_val_batches: null
+    loss_weights:                   # src/models/losses.py (HaMeRLoss)
+      keypoints_3d: 0.05
+      keypoints_2d: 0.01
+      global_orient: 0.001
+      hand_pose: 0.001
+      betas: 0.0005
+      keypoints_3d_abs: 0.0         # not in HaMeR: absolute 3D position, off by default
   hoi:
     checkpoint_subdir: "hoi_model"
     epochs: 100

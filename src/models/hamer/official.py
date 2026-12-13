@@ -123,3 +123,35 @@ class PretrainedHaMeR(nn.Module):
             "hand_pose": hand_pose,
             "betas": params["betas"].float().reshape(-1, 10),
         }
+
+def prepare_for_finetuning(model: PretrainedHaMeR, train_cfg: DictConfig) -> list[nn.Parameter]:
+    """
+    Set up PretrainedHaMeR for the fine-tuning on DexYCB and return the parameters to optimize.
+
+    As in the official training (HAMER.get_parameters()), only the ViT backbone and the MANO head
+    are trained. The discriminator, used by HaMeR only for its adversarial loss on images with
+    2D-only labels, is frozen and not optimized.
+    Options of config.train.hamer:
+    - gradient_checkpointing: recompute the ViT activations during backward (official ViT flag
+      use_checkpoint): much less GPU memory, about 30% slower;
+    - freeze_backbone_blocks: N > 0 also freezes the patch embedding and the first N of the 32 ViT-H
+      blocks (fewer parameters and optimizer states in memory).
+    """
+    hamer = model.hamer
+    if getattr(hamer, "discriminator", None) is not None:
+        hamer.discriminator.requires_grad_(False)
+
+    backbone = hamer.backbone
+    backbone.use_checkpoint = bool(train_cfg.get("gradient_checkpointing", False))
+    n_frozen = int(train_cfg.get("freeze_backbone_blocks", 0))
+    if n_frozen > 0:
+        backbone.patch_embed.requires_grad_(False)
+        backbone.pos_embed.requires_grad_(False)
+        for block in backbone.blocks[:n_frozen]:
+            block.requires_grad_(False)
+
+    params = [p for p in list(backbone.parameters()) + list(hamer.mano_head.parameters()) if p.requires_grad]
+    print(f"Fine-tuning {sum(p.numel() for p in params) / 1e6:.0f} M parameters "
+          f"(backbone + MANO head; {n_frozen} ViT blocks frozen, "
+          f"gradient checkpointing {'on' if backbone.use_checkpoint else 'off'})")
+    return params
