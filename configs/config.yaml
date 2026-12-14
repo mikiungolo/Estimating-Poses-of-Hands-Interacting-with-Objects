@@ -44,7 +44,7 @@ active_object:
 # === EXPERIMENT TRACKING: Weights & Biases ===
 wandb:
   project: "hoi-dexycb"
-  entity: null        # W&B team name (null = your personal account)
+  entity: "gaffo-politecnico-di-torino"   # W&B team of the group: everyone logs in with their OWN key (Colab Secrets)
   mode: "online"      # "offline" to log locally, "disabled" to turn it off
 
 # === DATA ===
@@ -115,7 +115,9 @@ train:
     freeze_backbone_blocks: 0       # freeze the first N of the 32 ViT-H blocks (0 = train all), if memory is short
     max_train_batches: null         # only for quick checks: stop every epoch after N batches
     max_val_batches: null
-    log_every: 200                 # print running loss / lr / s per batch every N training batches
+    log_every: 200                 # print (and log to W&B) running loss / lr / s per batch every N training batches
+    val_every_steps: 2000          # validation + best.pth + last.pth every N optimizer steps (~45 min on a T4),
+                                   # plus at the end of every epoch: model chosen on val, resume point
     loss_weights:                   # src/models/losses.py (HaMeRLoss)
       keypoints_3d: 0.05
       keypoints_2d: 0.01
