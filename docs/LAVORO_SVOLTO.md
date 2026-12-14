@@ -34,6 +34,7 @@ Per ogni blocco trovi:
 | 8 | [Parte 2 · Coppia 1: metriche della Tabella 1](#8-parte-2--coppia-1-metriche-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
 | 9 | [Parte 2 · Coppia 1: HaMeR pre-addestrato, prima riga della Tabella 1](#9-parte-2--coppia-1-hamer-pre-addestrato-prima-riga-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
 | 10 | [Parte 2 · Coppia 2: fine-tuning di HaMeR, revisione e correzioni](#10-parte-2--coppia-2-fine-tuning-di-hamer-revisione-e-correzioni) | 13/12/2026 | `task2-finetuning` |
+| 11 | [Split con test mai visto da HaMeR e crop jitter (indicazioni della TA)](#11-split-con-test-mai-visto-da-hamer-e-crop-jitter-indicazioni-della-ta) | 15/12/2026 | `task2-finetuning` |
 
 ---
 
@@ -497,6 +498,25 @@ Nota per il report: lo split s0 ufficiale di DexYCB mette nel training le sequen
 
 ### Da fare
 Una **prova breve su Colab** (pochi batch con `max_train_batches`) per misurare memoria GPU, tempo per batch e dimensione dei checkpoint; in base ai numeri si fissano `epochs`, `train_frame_stride` ed eventualmente `freeze_backbone_blocks`, poi l'allenamento vero e la seconda riga della Tabella 1.
+
+## 11. Split con test mai visto da HaMeR e crop jitter (indicazioni della TA)
+
+**Riferimento:** traccia, "Dataset Splitting 80/10/10" e "Data Augmentation"; risposte della TA (Stephany Ortuño) sul canale Discord `1_hand_object_interaction` del 9/12 e 10/12/2026.
+
+### Split: val e test solo con video mai visti da HaMeR
+**Problema.** HaMeR pre-addestrato è allenato sullo split ufficiale *s0* di DexYCB, che per ogni soggetto usa i video con indice `i % 5 != 4` (nomi ordinati): le prime 4 delle 5 prove di ciascuno dei 20 oggetti. Il nostro split casuale metteva in test anche video già visti da HaMeR, quindi la riga "HaMeR-pretrained" era ottimistica (errore relativo al polso di circa 5 mm, troppo basso per DexYCB).
+**Cosa ha detto la TA.** Split per video (ok); va bene se alcuni oggetti non sono nel test; "it would be better if you can find a way to select the test set taking into account that" (che HaMeR ha visto le prime 4 prove).
+**Cosa abbiamo fatto** (`src/data/splits.py`, `config.data.split_strategy: hamer_unseen`): i 20 video "quinta prova" (mai visti) vanno 10 in test e 10 in validazione (scelti a caso con `seed` 42); gli 80 visti vanno in training. Resta 80/10/10 per video. Lo split salvato in `dataset/splits/` ha accanto `strategy.txt`: uno split fatto con l'altra strategia non viene riusato. La cella 2.5 controlla sui dati veri che ogni 5 video consecutivi siano lo stesso oggetto (condizione della regola) e stampa gli oggetti di val e test. `split_strategy: random` ridà il vecchio split.
+**Conseguenza.** La prima riga della Tabella 1 (HaMeR-pretrained) va ricalcolata sul nuovo test (celle 3.1-3.3), e anche la validazione del fine-tuning è ora su video mai visti: la scelta del modello non è più falsata dal fatto che HaMeR li conosceva.
+
+### Data augmentation: crop jitter
+La TA (10/12) consiglia, visto che escludiamo i frame con la mano fuori immagine, "extra data augmentation methods (more than GaussianBlur and ColorJitter)". Aggiunto `crop_jitter` (solo training, `src/data/crop.py` `jitter_crop_box`): il ritaglio della mano viene ingrandito/rimpicciolito fino a ±30% e spostato fino a ±2% del lato, gli stessi valori dell'allenamento ufficiale di HaMeR (SCALE_FACTOR 0.3, TRANS_FACTOR 0.02). Le etichette non vanno modificate: giunti, vertici e camera restano in coordinate dell'immagine intera/camera e `crop_box` contiene il ritaglio effettivo, quindi loss e conversione alla camera restano coerenti. Niente rotazione (HaMeR la usa, ma la nostra conversione crop → camera assume un ritaglio non ruotato).
+
+### Altre risposte della TA già rispettate
+Active object con distanza 3D tra mesh e soglia di qualche mm (2-5 mm): usiamo 5 mm. Niente cluster PoliTo: Colab.
+
+### File
+`src/data/splits.py`, `src/data/crop.py`, `src/data/dataset.py`, `configs/config.yaml`, `main.ipynb` (cella 2.5, nota della sezione 3), `tests/test_splits.py` (nuovo), `tests/test_dataset.py`.
 
 ---
 

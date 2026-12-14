@@ -29,7 +29,7 @@ import torch
 from omegaconf import DictConfig
 from torch.utils.data import Dataset
 
-from src.data.crop import crop_image, hand_crop_box, visible_fraction
+from src.data.crop import crop_image, hand_crop_box, jitter_crop_box, visible_fraction
 from src.data.dexycb_io import build_index, FrameKey, load_frame, load_intrinsics, load_meta
 from src.data.splits import get_sequence_splits
 from src.utils.contact import NO_OBJECT, active_lookup, load_active_object_table
@@ -76,6 +76,11 @@ class DexYCBDataset(Dataset):
         self.image_size = int(config.data.image_size)
         self.crop_scale = float(config.data.get("crop_scale", 2.0))
         self.min_visible = float(config.data.get("min_visible_fraction", 0.5))
+        augment = config.data.get("augment", {}) or {}
+        # crop jitter (scale + shift of the hand crop): training split only, as all augmentations
+        self.crop_jitter = split == "train" and bool(augment.get("crop_jitter", False))
+        self.jitter_scale = float(augment.get("jitter_scale", 0.3))
+        self.jitter_trans = float(augment.get("jitter_trans", 0.02))
 
         print(f"DexYCBDataset({split}): {len(self)} samples")
 
@@ -223,6 +228,8 @@ class DexYCBDataset(Dataset):
         image_hw = frame_data["rgb"].shape[:2]
         hand_visible = hand_valid and visible_fraction(frame_data["joints_2d"], image_hw) >= self.min_visible
         box = hand_crop_box(frame_data["joints_2d"], hand_valid, image_hw, self.crop_scale)
+        if self.crop_jitter and hand_valid:
+            box = jitter_crop_box(box, self.jitter_scale, self.jitter_trans)
         rgb = crop_image(frame_data["rgb"], box, self.image_size)
         depth = frame_data["depth"]
         joints_2d = frame_data["joints_2d"]
