@@ -512,6 +512,10 @@ Una **prova breve su Colab** (pochi batch con `max_train_batches`) per misurare 
 ### Data augmentation: crop jitter
 La TA (10/12) consiglia, visto che escludiamo i frame con la mano fuori immagine, "extra data augmentation methods (more than GaussianBlur and ColorJitter)". Aggiunto `crop_jitter` (solo training, `src/data/crop.py` `jitter_crop_box`): il ritaglio della mano viene ingrandito/rimpicciolito fino a ±30% e spostato fino a ±2% del lato, gli stessi valori dell'allenamento ufficiale di HaMeR (SCALE_FACTOR 0.3, TRANS_FACTOR 0.02). Le etichette non vanno modificate: giunti, vertici e camera restano in coordinate dell'immagine intera/camera e `crop_box` contiene il ritaglio effettivo, quindi loss e conversione alla camera restano coerenti. Niente rotazione (HaMeR la usa, ma la nostra conversione crop → camera assume un ritaglio non ruotato).
 
+### AUC dopo l'allineamento di Procrustes (ricevimento della TA, 16/12/2026)
+Note della TA dopo il ricevimento: *"The AUCJ and the AUCV should be calculated after the Procrustes alignment."* Quindi le colonne **AUCJ** e **AUCV** delle Tabelle 1 e 2 sono ora calcolate sugli errori di ogni giunto/vertice **dopo** l'allineamento di Procrustes (gli stessi errori di PAJ/PAV), come nel paper di HaMeR. Questo **sostituisce** la scelta delle sezioni 8-9 (AUC sugli errori senza allineamento). Gli AUC senza allineamento restano solo come informazione extra con i nomi `AUCJ_CAM` / `AUCV_CAM` (non sono colonne della tabella). Modificati `src/utils/metrics.py`, i test e le stampe delle celle 3.3 e 4.2.
+Seconda nota della TA, per la **Parte 3**: *"About the penetration depth, it should be calculated using the maximum depth"* (la metrica PD della Tabella 2 = profondità massima di compenetrazione mano-oggetto). Da usare quando implementeremo le metriche dell'oggetto.
+
 ### Altre risposte della TA già rispettate
 Active object con distanza 3D tra mesh e soglia di qualche mm (2-5 mm): usiamo 5 mm. Niente cluster PoliTo: Colab.
 
