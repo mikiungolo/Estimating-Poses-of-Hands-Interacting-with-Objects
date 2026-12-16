@@ -106,6 +106,7 @@ train:
     # (hamer/configs_hydra/experiment/hamer_vit_transformer.yaml): LR 1e-5, WEIGHT_DECAY 1e-4,
     # BATCH_SIZE 8, LOSS_WEIGHTS below. epochs / train_frame_stride: chosen for the Colab T4 budget.
     checkpoint_subdir: "hamer_finetuned"
+    init: pretrained                # pretrained = start from the official HaMeR weights (fine-tuning)
     epochs: 2
     batch_size: 8
     train_frame_stride: 1           # use 1 train frame every N (consecutive frames are almost identical)
@@ -129,6 +130,17 @@ train:
       hand_pose: 0.001
       betas: 0.0005
       keypoints_3d_abs: 0.0         # not in HaMeR: absolute 3D position, off by default
+  hamer_scratch:
+    # HaMeR architecture trained ONLY on DexYCB, from random weights ("full-trained" reading of
+    # the project text). Values not listed here are taken from train.hamer (merged in cell 4.1).
+    # lr 1e-4 (our choice, not from the paper): the official lr 1e-5 is used by the authors starting
+    # from a pretrained ViTPose backbone and for ~1M steps; from random weights and a few thousand
+    # steps it would barely move. Longer warmup for stability from scratch.
+    checkpoint_subdir: "hamer_scratch"
+    init: scratch
+    lr: 1.0e-4
+    warmup_steps: 1000
+
   hoi:
     checkpoint_subdir: "hoi_model"
     epochs: 100

@@ -35,6 +35,7 @@ Per ogni blocco trovi:
 | 9 | [Parte 2 · Coppia 1: HaMeR pre-addestrato, prima riga della Tabella 1](#9-parte-2--coppia-1-hamer-pre-addestrato-prima-riga-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
 | 10 | [Parte 2 · Coppia 2: fine-tuning di HaMeR, revisione e correzioni](#10-parte-2--coppia-2-fine-tuning-di-hamer-revisione-e-correzioni) | 13/12/2026 | `task2-finetuning` |
 | 11 | [Split con test mai visto da HaMeR e crop jitter (indicazioni della TA)](#11-split-con-test-mai-visto-da-hamer-e-crop-jitter-indicazioni-della-ta) | 15/12/2026 | `task2-finetuning` |
+| 12 | [Due versioni di "HaMeR" allenato: fine-tuning e da zero](#12-due-versioni-di-hamer-allenato-fine-tuning-e-da-zero) | 16/12/2026 | `main` |
 
 ---
 
@@ -509,6 +510,16 @@ Una **prova breve su Colab** (pochi batch con `max_train_batches`) per misurare 
 **Cosa abbiamo fatto** (`src/data/splits.py`, `config.data.split_strategy: hamer_unseen`): i 20 video "quinta prova" (mai visti) vanno 10 in test e 10 in validazione (scelti a caso con `seed` 42); gli 80 visti vanno in training. Resta 80/10/10 per video. Lo split salvato in `dataset/splits/` ha accanto `strategy.txt`: uno split fatto con l'altra strategia non viene riusato. La cella 2.5 controlla sui dati veri che ogni 5 video consecutivi siano lo stesso oggetto (condizione della regola) e stampa gli oggetti di val e test. `split_strategy: random` ridà il vecchio split.
 **Conseguenza.** La prima riga della Tabella 1 (HaMeR-pretrained) va ricalcolata sul nuovo test (celle 3.1-3.3), e anche la validazione del fine-tuning è ora su video mai visti: la scelta del modello non è più falsata dal fatto che HaMeR li conosceva.
 
+### Verifica su Colab e nuova prima riga della Tabella 1 (16/12/2026, `main` = `fee8e31`)
+Cella 2.5: ogni 5 video consecutivi sono lo stesso oggetto (regola corretta); train 80 / val 10 / test 10 video, val e test tutti mai visti da HaMeR. Oggetti del test: banana, bowl, foam_brick, gelatin_box, master_chef_can, pitcher_base, power_drill, pudding_box, tomato_soup_can, wood_block (gli altri 10 in validazione).
+HaMeR pre-addestrato sul nuovo test (5792 frame, 5274 valutati, 518 esclusi perché la mano non è visibile), AUC dopo Procrustes:
+
+| Modello | MPVPE | RRV | PAV | AUCV | MPJPE | RRJ | PAJ | AUCJ |
+|---|---|---|---|---|---|---|---|---|
+| HaMeR-pretrained | 45.58 | 5.61 | 3.29 | 0.934 | 45.70 | 5.83 | 3.38 | 0.932 |
+
+(Extra, AUC senza allineamento: AUCJ_CAM 0.329, AUCV_CAM 0.330.) Rispetto allo split vecchio (MPJPE 38.49) l'errore assoluto è più alto; la forma (RRJ, PAJ) resta simile.
+
 ### Data augmentation: crop jitter
 La TA (10/12) consiglia, visto che escludiamo i frame con la mano fuori immagine, "extra data augmentation methods (more than GaussianBlur and ColorJitter)". Aggiunto `crop_jitter` (solo training, `src/data/crop.py` `jitter_crop_box`): il ritaglio della mano viene ingrandito/rimpicciolito fino a ±30% e spostato fino a ±2% del lato, gli stessi valori dell'allenamento ufficiale di HaMeR (SCALE_FACTOR 0.3, TRANS_FACTOR 0.02). Le etichette non vanno modificate: giunti, vertici e camera restano in coordinate dell'immagine intera/camera e `crop_box` contiene il ritaglio effettivo, quindi loss e conversione alla camera restano coerenti. Niente rotazione (HaMeR la usa, ma la nostra conversione crop → camera assume un ritaglio non ruotato).
 
@@ -521,6 +532,19 @@ Active object con distanza 3D tra mesh e soglia di qualche mm (2-5 mm): usiamo 5
 
 ### File
 `src/data/splits.py`, `src/data/crop.py`, `src/data/dataset.py`, `configs/config.yaml`, `main.ipynb` (cella 2.5, nota della sezione 3), `tests/test_splits.py` (nuovo), `tests/test_dataset.py`.
+
+## 12. Due versioni di "HaMeR" allenato: fine-tuning e da zero
+
+**Riferimento alla traccia:** *"A second round of experiments consist of training HaMeR architecture using DexYCB dataset"* e *"discuss what could be the main advantages of the pretrained or the full-trained version of the model"*.
+
+**Perché due versioni.** La traccia non dice se la riga "HaMeR" va ottenuta partendo dai pesi pre-addestrati (fine-tuning) o allenando l'architettura solo su DexYCB ("full-trained"). Per coprire entrambe le letture, e per rispondere meglio alla domanda della discussione, il notebook permette tutti e due gli esperimenti con lo stesso codice (stessa loss, stessi dati, stesso split, stessa validazione); si sceglie con `EXPERIMENT` nella cella 4.1. Domanda inviata anche alla TA.
+- `"finetune"` (`train.hamer`, `init: pretrained`): parte dai pesi ufficiali di HaMeR, lr 1e-5 come nel codice ufficiale.
+- `"scratch"` (`train.hamer_scratch`, unito sopra `train.hamer`): stessa architettura (ViT-H + testa MANO) con pesi casuali (inizializzazione standard del ViT, normale troncata std 0.02); lr 1e-4 con warmup 1000 passi, **scelta nostra** (l'lr 1e-5 ufficiale è pensato partendo da un backbone ViTPose pre-addestrato e per circa un milione di passi: da pesi casuali in poche migliaia di passi non imparerebbe quasi nulla).
+Cartelle di checkpoint e run W&B separati (`hamer_finetuned`, `hamer_scratch`), quindi i due allenamenti possono girare insieme su due account Colab diversi. Il risultato sul test viene salvato in `outputs/table1_<checkpoint_subdir>.json`.
+
+**Cosa ci aspettiamo (da verificare).** Da zero, con 80 video di una sola persona e poche ore di GPU, il modello sarà molto peggiore del pre-addestrato: è proprio il "vantaggio del pre-addestrato" che la traccia chiede di discutere (dati di pre-allenamento enormi e vari contro 80 video).
+
+**File:** `src/models/hamer/official.py` (`PretrainedHaMeR(config, pretrained=...)`), `configs/config.yaml`, `main.ipynb` (sezione 4).
 
 ---
 

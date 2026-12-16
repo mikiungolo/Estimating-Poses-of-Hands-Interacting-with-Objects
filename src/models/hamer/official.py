@@ -66,9 +66,19 @@ def mirror_rotations(rot: torch.Tensor, is_right: torch.Tensor) -> torch.Tensor:
 
 
 class PretrainedHaMeR(nn.Module):
-    """Official HaMeR with the pretrained weights, input/output in the DexYCB convention."""
+    """
+    Official HaMeR architecture, input/output in the DexYCB convention.
 
-    def __init__(self, config: DictConfig):
+    pretrained=True  (default): the official pretrained weights (hamer.ckpt), as in Table 1 row 1
+                     and in the fine-tuning (train.hamer.init: pretrained).
+    pretrained=False: the SAME architecture (ViT-H backbone + MANO transformer head) with random
+                     weights, to train HaMeR only on DexYCB (train.hamer_scratch, init: scratch).
+                     The ViT gets its standard initialisation (truncated normal, std 0.02, as in
+                     ViTPose); the MANO head starts, as always, from the MANO mean parameters.
+                     The checkpoint folder is still needed for model_config.yaml (architecture).
+    """
+
+    def __init__(self, config: DictConfig, pretrained: bool = True):
         super().__init__()
         code_dir = Path(config.hamer.code_dir)
         ckpt = Path(config.hamer.pretrained_path)
@@ -88,7 +98,11 @@ class PretrainedHaMeR(nn.Module):
             cfg.MANO[key] = str(path if path.is_absolute() else code_dir / path)
         cfg.freeze()
         self.cfg = cfg
-        self.hamer = HAMER.load_from_checkpoint(str(ckpt), strict=False, cfg=cfg, init_renderer=False)
+        if pretrained:
+            self.hamer = HAMER.load_from_checkpoint(str(ckpt), strict=False, cfg=cfg, init_renderer=False)
+        else:
+            self.hamer = HAMER(cfg, init_renderer=False)     # random weights, same architecture
+            self.hamer.backbone.init_weights()
 
     def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         is_right = batch["is_right"].bool()
