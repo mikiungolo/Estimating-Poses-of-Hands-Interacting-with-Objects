@@ -123,3 +123,16 @@ class TestDexYCBDataset:
         all_seqs = train_seqs | val_seqs | test_seqs
         expected_seqs = set(k.sequence for k in train_ds.all_frame_keys)
         assert all_seqs == expected_seqs
+
+def test_jitter_crop_box_ranges():
+    import numpy as np
+    import torch
+
+    from src.data.crop import jitter_crop_box
+
+    torch.manual_seed(0)
+    box = np.array([300.0, 200.0, 100.0], dtype=np.float32)
+    out = np.stack([jitter_crop_box(box) for _ in range(500)])
+    assert np.all(np.abs(out[:, :2] - box[:2]) <= 0.02 * 100 + 1e-4)       # centre within +-2% of the side
+    assert out[:, 2].min() >= 70 - 1e-4 and out[:, 2].max() <= 130 + 1e-4  # side within +-30%
+    assert out[:, 2].std() > 5                                             # it does change

@@ -10,7 +10,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from src.utils.metrics import (
     HAND_METRIC_KEYS,
-    PAPER_AUC_KEYS,
+    EXTRA_AUC_KEYS,
     compute_auc,
     compute_mpjpe,
     compute_mpvpe,
@@ -119,7 +119,7 @@ class TestContract3Pipeline:
         assert errs["JOINT_DIST"].shape == (2, 21) and errs["VERT_DIST"].shape == (2, 778)
 
         summary = summarize([errs])
-        assert set(summary.keys()) == set(HAND_METRIC_KEYS) | set(PAPER_AUC_KEYS)
+        assert set(summary.keys()) == set(HAND_METRIC_KEYS) | set(EXTRA_AUC_KEYS)
         assert summary["MPJPE"] == pytest.approx(0.0, abs=1e-5)
         assert summary["MPVPE"] == pytest.approx(0.0, abs=1e-5)
         assert summary["AUCJ"] == pytest.approx(1.0)
@@ -163,7 +163,7 @@ class TestContract3Pipeline:
         loader = DataLoader(_DummyDataset(), batch_size=2)
         metrics = evaluate_hand_metrics(_PerfectMockModel(), loader, device="cpu")
 
-        assert set(metrics.keys()) == set(HAND_METRIC_KEYS) | set(PAPER_AUC_KEYS) | {"n_evaluated", "n_excluded"}
+        assert set(metrics.keys()) == set(HAND_METRIC_KEYS) | set(EXTRA_AUC_KEYS) | {"n_evaluated", "n_excluded"}
         assert (metrics["n_evaluated"], metrics["n_excluded"]) == (3, 3)
         assert metrics["MPJPE"] == pytest.approx(10.0, abs=1e-4)
         assert metrics["MPVPE"] == pytest.approx(10.0, abs=1e-4)
@@ -173,23 +173,25 @@ class TestContract3Pipeline:
         assert metrics["PAV"] == pytest.approx(0.0, abs=1e-4)
         # every joint / vertex is 10 mm off: PCK = 0 below 10 mm, 1 from 10 mm -> AUC = 40.5 / 50
         # (tolerance: float32 distances can be 10.000001 mm, just above the 10 mm threshold)
-        assert metrics["AUCJ"] == pytest.approx(0.81, abs=2e-3)
-        assert metrics["AUCV"] == pytest.approx(0.81, abs=2e-3)
+        assert metrics["AUCJ_CAM"] == pytest.approx(0.81, abs=2e-3)
+        assert metrics["AUCV_CAM"] == pytest.approx(0.81, abs=2e-3)
+        # after the Procrustes alignment the shift disappears: Table AUCs ~1
+        assert metrics["AUCJ"] > 0.98 and metrics["AUCV"] > 0.98
 
     def test_table_auc_vs_paper_auc(self):
-        """Right shape, 40 mm too far: the Table 1 AUC (camera frame) punishes the position,
-        the HaMeR-paper AUC (after Procrustes) only looks at the shape -> 1.0."""
+        """Right shape, 40 mm too far: the Table AUC (after Procrustes, as asked by the TA) only
+        looks at the shape -> 1.0; the extra camera-frame AUC punishes the position."""
         torch.manual_seed(4)
         gt_j, gt_v = torch.randn(3, 21, 3) * 30.0, torch.randn(3, 778, 3) * 30.0
         shift = torch.tensor([0.0, 0.0, 40.0])
         batch = {"joints_3d": gt_j, "verts_3d": gt_v, "hand_visible": torch.ones(3, dtype=torch.bool)}
         summary = summarize([hand_errors({"joints_3d": gt_j + shift, "vertices": gt_v + shift}, batch)])
         # every point 40 mm off: PCK = 1 only from 40 mm -> AUC = 10.5 / 50
-        assert summary["AUCJ"] == pytest.approx(0.21, abs=2e-3)
-        assert summary["AUCV"] == pytest.approx(0.21, abs=2e-3)
+        assert summary["AUCJ_CAM"] == pytest.approx(0.21, abs=2e-3)
+        assert summary["AUCV_CAM"] == pytest.approx(0.21, abs=2e-3)
         # aligned errors are ~1e-5 mm, not exactly 0: only the 0 mm threshold can miss them
-        assert summary["AUCJ_PA"] > 0.98
-        assert summary["AUCV_PA"] > 0.98
+        assert summary["AUCJ"] > 0.98
+        assert summary["AUCV"] > 0.98
 
     def test_auc_uses_every_joint_not_the_image_mean(self):
         """Half of the joints exact, half 100 mm off: the image mean (50 mm) would give AUC
@@ -200,5 +202,5 @@ class TestContract3Pipeline:
         gt_v = torch.zeros(4, 778, 3)
         batch = {"joints_3d": gt, "verts_3d": gt_v, "hand_visible": torch.ones(4, dtype=torch.bool)}
         summary = summarize([hand_errors({"joints_3d": pred, "vertices": gt_v.clone()}, batch)])
-        assert summary["AUCJ"] == pytest.approx(10 / 21, abs=1e-6)   # 10 of 21 joints exact
-        assert summary["AUCV"] == pytest.approx(1.0)
+        assert summary["AUCJ_CAM"] == pytest.approx(10 / 21, abs=1e-6)   # 10 of 21 joints exact
+        assert summary["AUCV_CAM"] == pytest.approx(1.0)

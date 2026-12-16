@@ -33,6 +33,8 @@ Per ogni blocco trovi:
 | 7 | [Parte 2 · passo 0 comune: batch per HaMeR](#7-parte-2--passo-0-comune-batch-per-hamer) | 10/12/2026 | `main` |
 | 8 | [Parte 2 · Coppia 1: metriche della Tabella 1](#8-parte-2--coppia-1-metriche-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
 | 9 | [Parte 2 · Coppia 1: HaMeR pre-addestrato, prima riga della Tabella 1](#9-parte-2--coppia-1-hamer-pre-addestrato-prima-riga-della-tabella-1) | 11/12/2026 | `task2--coppia1-gaffo` |
+| 10 | [Parte 2 · Coppia 2: fine-tuning di HaMeR, revisione e correzioni](#10-parte-2--coppia-2-fine-tuning-di-hamer-revisione-e-correzioni) | 13/12/2026 | `task2-finetuning` |
+| 11 | [Split con test mai visto da HaMeR e crop jitter (indicazioni della TA)](#11-split-con-test-mai-visto-da-hamer-e-crop-jitter-indicazioni-della-ta) | 15/12/2026 | `task2-finetuning` |
 
 ---
 
@@ -455,6 +457,70 @@ Fuori dalla tabella, l'AUC calcolata come nel paper di HaMeR (errori dopo l'alli
 - **Per il fine-tuning (Coppia 2):** dentro `model.hamer`, oltre alla rete, c'è anche il **discriminatore** di HaMeR (`model.hamer.discriminator`), che serve solo per la loss avversaria con cui gli autori allenavano su immagini con annotazioni solo 2D. Per allenare su DexYCB conviene passare all'ottimizzatore solo `model.hamer.backbone` e `model.hamer.mano_head`, come fa il codice ufficiale per la rete (`get_parameters()` in `hamer/models/hamer.py`).
 - Nella cella 3.3 gli errori sono stampati con 2 decimali e le AUC con 3; il file `outputs/table1_hamer_pretrained.json` contiene i valori completi.
 - Il vecchio segnaposto `src/models/hamer/model.py` (`HaMeR`) resta, perché lo usa ancora lo scheletro del modello HOI della Parte 3.
+
+---
+
+## 10. Parte 2 · Coppia 2: fine-tuning di HaMeR, revisione e correzioni
+
+**Riferimento alla traccia:** *"A second round of experiments consist of training HaMeR architecture using DexYCB dataset"*, seconda riga della Tabella 1 ("HaMeR").
+
+### Da dove parte
+La Coppia 2 (branch `task2-finetuning`) ha scritto loss, Trainer e celle 4.1–4.2 sopra il lavoro della Coppia 1: modello `PretrainedHaMeR`, filtro `hand_visible`, rotazioni confrontate con `mano_rotmat`, giunti 2D normalizzati con il ritaglio, scelta del checkpoint sul validation, valutazione finale con `evaluate_hand_metrics`. Questa impostazione è corretta ed è rimasta. Nella revisione sono emersi quattro problemi, corretti come segue; in più il branch è stato allineato a `main`.
+
+### Correzioni
+| Problema | Prima | Dopo | Fonte |
+|---|---|---|---|
+| **Loss sbilanciata** | MSE in mm² con tutti i pesi a 1: il termine sulla posizione assoluta valeva circa 480 (38 mm²), gli altri tra 0.001 e 10, quindi decideva quasi tutto il gradiente | Loss del paper: **L1** sui giunti 3D **root-relative** in metri e sui giunti 2D normalizzati con il ritaglio, **MSE** su rotazioni MANO e betas, con i **pesi ufficiali** (0.05, 0.01, 0.001, 0.001, 0.0005). Tolto il termine che spingeva le betas verso 0 (contrario alle betas vere). Posizione 3D assoluta disponibile come opzione, peso 0 | paper Ref9 sez. 3.4 eq. 1–2; codice ufficiale `losses.py`, `hamer_vit_transformer.yaml` |
+| **Cosa si allena e learning rate** | tutti i parametri (anche il discriminatore), lr 1e-4 | solo **backbone ViT + MANO head** (`prepare_for_finetuning`), **lr 1e-5**, weight decay 1e-4 | `HAMER.get_parameters()` e config ufficiali |
+| **Scheduler** | warmup (5 epoche) e coseno aggiornati per epoca: con 2–3 epoche il warmup non finiva | warmup di **500 passi**, poi coseno fino a 0, aggiornati **a ogni passo** dell'ottimizzatore; stato salvato e ripreso | — |
+| **Fattibilità su T4** | 50 epoche, batch 32, checkpoint completi da ~8 GB | **2 epoche**, **batch 8** (come HaMeR), **gradient checkpointing** del ViT; checkpoint con **solo i pesi allenati** (`best.pth`, `last.pth` per riprendere dopo una disconnessione); opzioni `freeze_backbone_blocks` e `train_frame_stride` se servono | — |
+
+Altri dettagli: con gradient accumulation la loss è divisa per il numero di passi accumulati; il miglior valore di validazione è salvato nel checkpoint; le AUC sono stampate con 3 decimali; le celle 4.1–4.2 sono riscritte nel formato del resto del notebook.
+
+### Perché L1 sui giunti e MSE sui parametri
+È esattamente la formulazione del paper di HaMeR (Eq. 1: `||θ − θ*||² + ||β − β*||² + ||X − X*||₁`; Eq. 2: `||x − x*||₁`). L'L1 sui giunti è meno sensibile ai pochi frame con errori molto grandi (mani al bordo o molto occluse), che con l'MSE dominerebbero l'allenamento. Ogni termine è sommato sulle coordinate e mediato sui campioni visibili; il codice ufficiale somma anche sul batch, il che cambia solo la scala complessiva della loss e non le proporzioni tra i termini.
+
+### File
+`src/models/losses.py` (`HaMeRLoss`), `src/training/trainer.py`, `src/models/hamer/official.py` (`prepare_for_finetuning`), `configs/config.yaml` (`train.hamer`), `main.ipynb` (sezione 4), `tests/test_losses.py`, `tests/test_trainer.py` (54 test passati in totale).
+
+### Prova breve su Colab (13/12/2026) e correzione trovata
+Prima prova (40 batch per epoca, 2 epoche, T4): la loss 2D risultava `inf` e il modello non cambiava (val MPJPE identico prima e dopo). Causa: con la mixed precision la proiezione `K @ X` (millimetri × focale, circa 600.000) veniva calcolata in float16, il cui massimo è 65.504, quindi `joints_2d` diventava `inf` e il GradScaler saltava ogni passo. Correzione in `official.py`: la conversione dall'output di HaMeR alla camera DexYCB (`_to_dexycb`) gira sempre in float32, anche dentro autocast. La valutazione della Tabella 1 (senza autocast) non era toccata.
+Altre due correzioni: con `freeze_backbone_blocks > 0` e gradient checkpointing i blocchi allenati non ricevevano gradiente (checkpoint "reentrant" del ViT ufficiale), sistemato con un hook su `patch_embed`; nuova opzione `log_every` per stampare loss, lr e secondi per batch ogni N batch.
+Seconda prova: training funzionante (loss da 0,031 a 0,025 in 80 passi), picco memoria GPU 12,9 GB su 15, circa 1,3 s per batch (un'epoca completa circa 2-2,5 ore), `best.pth` 2,7 GB e `last.pth` 8 GB. La cella 4.1 ora libera dalla GPU il modello della cella 3.1 prima di crearne uno nuovo: due ViT-H insieme non ci starebbero.
+Terza prova (800 batch in 4 mini-epoche, warmup vero di 500 passi, validazione su 800 frame casuali di val): MPJPE di validazione 42,4 (pre-addestrato) → 59,4 → 113,1 → 59,6 → **41,3** (AUCJ 0,360 → 0,390). Con lr vicino al massimo (1e-5) la posizione assoluta della mano oscilla molto (RRJ e PAJ cambiano poco), quando lr scende verso 0 il modello si assesta e supera il pre-addestrato. Quindi l'allenamento funziona e lo schedule con discesa a coseno fino a 0 è necessario; il checkpoint da usare è quello di fine allenamento/validazione migliore.
+**Validazione più frequente, ripresa a metà epoca, curve su W&B (13/12/2026).** Con sole 2 validazioni (a fine epoca) la scelta del modello era fragile, visto quanto oscilla l'errore, e una disconnessione a metà epoca faceva perdere fino a 2,5 ore. Ora:
+- `val_every_steps: 2000`: validazione ogni 2000 passi (circa 45 minuti) e a fine epoca; `best.pth` è il modello con MPJPE di validazione più basso fra tutti i controlli (stessa idea dell'early stopping: si tiene il migliore sulla validazione, non l'ultimo); il test resta usato una volta sola alla fine;
+- `last.pth` è salvato a ogni validazione con epoca, batch fatti e passo: dopo una disconnessione si riprende da lì anche a metà epoca; l'ordine dei batch di ogni epoca dipende solo da `seed + epoca`, quindi i batch già fatti vengono saltati e non ripetuti;
+- curve su Weights & Biases (come nei Lab 3 e 5): termini della loss di training, learning rate e metriche di validazione rispetto al passo; il run W&B riprende lo stesso id dopo una disconnessione (`wandb_run_id.txt` accanto ai checkpoint). Le curve train/val servono nel report anche per mostrare che non c'è overfitting.
+- W&B del gruppo: team `gaffo-politecnico-di-torino` (`wandb.entity` nel config), progetto `hoi-dexycb`. Ognuno usa la propria chiave API (Secrets di Colab, `WANDB_API_KEY`), mai quella di un altro; i run di tutti finiscono nello stesso progetto del team.
+
+Nota per il report: lo split s0 ufficiale di DexYCB mette nel training le sequenze con indice i % 5 != 4, per tutti i soggetti; HaMeR è allenato anche su DexYCB, quindi gran parte delle nostre sequenze di subject-01 (anche di val/test) è già stata vista dal modello pre-addestrato.
+
+### Da fare
+Una **prova breve su Colab** (pochi batch con `max_train_batches`) per misurare memoria GPU, tempo per batch e dimensione dei checkpoint; in base ai numeri si fissano `epochs`, `train_frame_stride` ed eventualmente `freeze_backbone_blocks`, poi l'allenamento vero e la seconda riga della Tabella 1.
+
+## 11. Split con test mai visto da HaMeR e crop jitter (indicazioni della TA)
+
+**Riferimento:** traccia, "Dataset Splitting 80/10/10" e "Data Augmentation"; risposte della TA (Stephany Ortuño) sul canale Discord `1_hand_object_interaction` del 9/12 e 10/12/2026.
+
+### Split: val e test solo con video mai visti da HaMeR
+**Problema.** HaMeR pre-addestrato è allenato sullo split ufficiale *s0* di DexYCB, che per ogni soggetto usa i video con indice `i % 5 != 4` (nomi ordinati): le prime 4 delle 5 prove di ciascuno dei 20 oggetti. Il nostro split casuale metteva in test anche video già visti da HaMeR, quindi la riga "HaMeR-pretrained" era ottimistica (errore relativo al polso di circa 5 mm, troppo basso per DexYCB).
+**Cosa ha detto la TA.** Split per video (ok); va bene se alcuni oggetti non sono nel test; "it would be better if you can find a way to select the test set taking into account that" (che HaMeR ha visto le prime 4 prove).
+**Cosa abbiamo fatto** (`src/data/splits.py`, `config.data.split_strategy: hamer_unseen`): i 20 video "quinta prova" (mai visti) vanno 10 in test e 10 in validazione (scelti a caso con `seed` 42); gli 80 visti vanno in training. Resta 80/10/10 per video. Lo split salvato in `dataset/splits/` ha accanto `strategy.txt`: uno split fatto con l'altra strategia non viene riusato. La cella 2.5 controlla sui dati veri che ogni 5 video consecutivi siano lo stesso oggetto (condizione della regola) e stampa gli oggetti di val e test. `split_strategy: random` ridà il vecchio split.
+**Conseguenza.** La prima riga della Tabella 1 (HaMeR-pretrained) va ricalcolata sul nuovo test (celle 3.1-3.3), e anche la validazione del fine-tuning è ora su video mai visti: la scelta del modello non è più falsata dal fatto che HaMeR li conosceva.
+
+### Data augmentation: crop jitter
+La TA (10/12) consiglia, visto che escludiamo i frame con la mano fuori immagine, "extra data augmentation methods (more than GaussianBlur and ColorJitter)". Aggiunto `crop_jitter` (solo training, `src/data/crop.py` `jitter_crop_box`): il ritaglio della mano viene ingrandito/rimpicciolito fino a ±30% e spostato fino a ±2% del lato, gli stessi valori dell'allenamento ufficiale di HaMeR (SCALE_FACTOR 0.3, TRANS_FACTOR 0.02). Le etichette non vanno modificate: giunti, vertici e camera restano in coordinate dell'immagine intera/camera e `crop_box` contiene il ritaglio effettivo, quindi loss e conversione alla camera restano coerenti. Niente rotazione (HaMeR la usa, ma la nostra conversione crop → camera assume un ritaglio non ruotato).
+
+### AUC dopo l'allineamento di Procrustes (ricevimento della TA, 16/12/2026)
+Note della TA dopo il ricevimento: *"The AUCJ and the AUCV should be calculated after the Procrustes alignment."* Quindi le colonne **AUCJ** e **AUCV** delle Tabelle 1 e 2 sono ora calcolate sugli errori di ogni giunto/vertice **dopo** l'allineamento di Procrustes (gli stessi errori di PAJ/PAV), come nel paper di HaMeR. Questo **sostituisce** la scelta delle sezioni 8-9 (AUC sugli errori senza allineamento). Gli AUC senza allineamento restano solo come informazione extra con i nomi `AUCJ_CAM` / `AUCV_CAM` (non sono colonne della tabella). Modificati `src/utils/metrics.py`, i test e le stampe delle celle 3.3 e 4.2.
+Seconda nota della TA, per la **Parte 3**: *"About the penetration depth, it should be calculated using the maximum depth"* (la metrica PD della Tabella 2 = profondità massima di compenetrazione mano-oggetto). Da usare quando implementeremo le metriche dell'oggetto.
+
+### Altre risposte della TA già rispettate
+Active object con distanza 3D tra mesh e soglia di qualche mm (2-5 mm): usiamo 5 mm. Niente cluster PoliTo: Colab.
+
+### File
+`src/data/splits.py`, `src/data/crop.py`, `src/data/dataset.py`, `configs/config.yaml`, `main.ipynb` (cella 2.5, nota della sezione 3), `tests/test_splits.py` (nuovo), `tests/test_dataset.py`.
 
 ---
 

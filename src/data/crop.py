@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import torch
 
 HAMER_ASPECT = 192 / 256  # width / height of the HaMeR input
 
@@ -39,6 +40,22 @@ def hand_crop_box(
     box_w, box_h = hi - lo
     side = scale * max(box_h, box_w / HAMER_ASPECT)
     return np.array([cx, cy, max(side, 1.0)], dtype=np.float32)
+
+
+def jitter_crop_box(box: np.ndarray, scale_factor: float = 0.3, trans_factor: float = 0.02) -> np.ndarray:
+    """
+    Training augmentation of the hand crop, as in the official HaMeR training (SCALE_FACTOR 0.3,
+    TRANS_FACTOR 0.02 in hamer/configs): the side is multiplied by 1 + scale_factor * r and the
+    centre moved by trans_factor * side * r, with r ~ N(0, 1) clipped to [-1, 1].
+    Only the crop changes: joints, vertices and the camera stay in full-image / camera coordinates
+    and crop_box is returned with the jittered values, so every label stays consistent.
+    (No rotation: HaMeR also rotates the crop, but our crop-to-camera conversion assumes an
+    axis-aligned crop.) Uses the torch RNG, which DataLoader seeds differently in every worker.
+    """
+    r = torch.randn(3).clamp(-1.0, 1.0).numpy()
+    cx, cy, side = (float(v) for v in box)
+    return np.array([cx + r[0] * trans_factor * side, cy + r[1] * trans_factor * side,
+                     max(side * (1.0 + r[2] * scale_factor), 1.0)], dtype=np.float32)
 
 
 def visible_fraction(joints_2d: np.ndarray, image_hw: tuple[int, int]) -> float:
