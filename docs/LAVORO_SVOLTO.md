@@ -546,6 +546,19 @@ Cartelle di checkpoint e run W&B separati (`hamer_finetuned`, `hamer_scratch`), 
 
 **File:** `src/models/hamer/official.py` (`PretrainedHaMeR(config, pretrained=...)`), `configs/config.yaml`, `main.ipynb` (sezione 4).
 
+### Risultato del fine-tuning (17/12/2026, run W&B `hamer_finetuned`)
+2 epoche (11.636 passi, circa 4,4 ore su T4), lr 1e-5 con warmup + coseno, validazione ogni 2000 passi. Modello scelto sulla validazione: l'ultimo (passo 11.636, val MPJPE 24,63 mm). Test usato una sola volta, stessi 5274 frame della prima riga.
+
+| Modello | MPVPE | RRV | PAV | AUCV | MPJPE | RRJ | PAJ | AUCJ |
+|---|---|---|---|---|---|---|---|---|
+| HaMeR-pretrained | 45.58 | 5.61 | 3.29 | 0.934 | 45.70 | 5.83 | 3.38 | 0.932 |
+| HaMeR (fine-tuned) | 19.14 | 6.63 | 3.41 | 0.932 | 19.25 | 6.85 | 3.50 | 0.930 |
+
+(Extra, AUC senza allineamento: 0,329 → 0,631.)
+
+**Lettura.** Il fine-tuning più che dimezza l'errore assoluto (MPJPE da 45,7 a 19,3 mm): il modello impara la posizione e la profondità della mano nelle camere di DexYCB e con il nostro ritaglio. La forma della mano invece peggiora un poco (RRJ +1,0 mm, PAJ +0,1 mm, AUC dopo Procrustes da 0,932 a 0,930): HaMeR pre-addestrato ha imparato la forma da moltissimi dataset diversi, mentre 80 video di una sola persona la spostano leggermente verso quei dati.
+**Overfitting.** Non visibile: la loss di training scende (0,024 → 0,0135) e anche la validazione migliora fino alla fine (val MPJPE 133 → 64 → 54 → 50 → 26 → 27 → 25; val RRJ 9,8 → 8,4); il modello migliore è l'ultimo. Le prime validazioni sono alte perché, con lr al massimo, la posizione assoluta oscilla (come nelle prove del 13/12), poi si stabilizza quando lr scende.
+
 ---
 
 ## Glossario (per il report in inglese)
